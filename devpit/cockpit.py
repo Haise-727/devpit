@@ -2,7 +2,7 @@
 
 devpit only keeps the list and the launch spec. Putting windows on a workspace,
 tagging them and hiding them is the window manager's job (Ashura does it in its
-Hyprland config), so devpit stays usable without any particular desktop.
+Hyprland config, github.com/Haise-727/ashura), so devpit stays usable without any particular desktop.
 
 State lives in `<data_dir>/cockpits.json`:
 
@@ -60,7 +60,7 @@ def _save(data: dict, cfg: dict) -> None:
 
 
 # kitty gets its own window class so the window manager can tell a cockpit's
-# terminal from any other kitty with certainty (see Ashura's cockpit.lua).
+# terminal from any other kitty with certainty (Ashura's hypr/custom/cockpit.lua relies on it).
 KITTY_CLASS = "kitty-cockpit"
 
 
