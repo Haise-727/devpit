@@ -21,6 +21,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import apps
 from . import config as cfg_mod
 from . import repos as repos_mod
 from .identity import remote_of, repo_id
@@ -174,32 +175,48 @@ def spec(ref: str, cfg: dict | None = None) -> dict:
     data = load(cfg)
     for c in data["cockpits"]:
         if ref in (c["name"], c["id"], c["path"]):
-            cmds = []
             urls = list(c.get("urls", []))
+            launch = []
             for item in c["launch"]:
                 cmd = list(item["cmd"])
-                cmds.append(cmd)
-                if cmd and cmd[0] == "firefox" and urls:
-                    # --new-window takes ONE url; the rest open as tabs, which
-                    # Firefox puts in the window that was just opened.
-                    cmd.append(urls[0])
-                    cmds += [["firefox", "--new-tab", u] for u in urls[1:]]
-            # "shell" is the same command quoted for a shell, for callers that can
-            # only run a string (Hyprland's exec). The Firefox tab commands are
-            # chained after the window one: started together, a tab can land in
-            # another window or hit Firefox's profile lock.
-            launch = [{"cmd": x, "shell": shlex.join(x)} for x in cmds
-                      if not (x[:2] == ["firefox", "--new-tab"])]
-            tabs = [x for x in cmds if x[:2] == ["firefox", "--new-tab"]]
-            if tabs:
-                for item in launch:
-                    if item["cmd"][:2] == ["firefox", "--new-window"]:
-                        item["shell"] = " && sleep 1 && ".join([item["shell"]] + [shlex.join(t) for t in tabs])
-                        item["tabs"] = tabs
+                if cmd and cmd[0] == "firefox":
+                    launch.append(_firefox_launch(cmd, urls, cfg))
+                else:
+                    # VS Code (and anything else apps knows) in its own copy
+                    cmd = apps.own_instance(cmd, cfg)
+                    launch.append({"cmd": cmd, "shell": shlex.join(cmd)})
             return {"id": c["id"], "name": c["name"], "path": c["path"],
                     "exists": Path(c["path"]).is_dir(), "launch": launch,
                     "unique_name": name_is_unique(c["name"], cfg)}
     raise CockpitError(f"{ref} has no cockpit")
+
+
+def _firefox_launch(cmd: list[str], urls: list[str], cfg: dict) -> dict:
+    """The Firefox item of a spec, with the saved URLs.
+
+    "shell" is the command quoted for a shell, for callers that can only run a
+    string (Hyprland's exec). --new-window takes ONE url, so the rest open as
+    tabs, chained after the window command: started together, a tab can land
+    in another window or hit Firefox's profile lock. But a chain only works
+    when that Firefox is already running (the command hands the URL over and
+    returns). Started cold, the first command IS Firefox and returns when it
+    quits, so then every URL goes on its command line, as the window's tabs.
+    """
+    rest = cmd[1:]                                      # e.g. --new-window
+    # A command that already names its profile keeps it.
+    picked = "--profile" in rest or "-P" in rest
+    base = ["firefox"] if picked else apps.own_instance(["firefox"], cfg)   # firefox [--profile P]
+    own = base[1:2] == ["--profile"]
+    if urls and own and not apps.firefox_running(Path(base[2])):
+        full = base + urls
+        return {"cmd": full, "shell": shlex.join(full)}
+    window = base + rest + urls[:1]
+    item = {"cmd": window, "shell": shlex.join(window)}
+    tabs = [base + ["--new-tab", u] for u in urls[1:]]
+    if tabs:
+        item["shell"] = " && sleep 1 && ".join([item["shell"]] + [shlex.join(t) for t in tabs])
+        item["tabs"] = tabs
+    return item
 
 
 def listing(cfg: dict | None = None, with_state: bool = True) -> dict:

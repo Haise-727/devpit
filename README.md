@@ -63,6 +63,17 @@ default VS Code and a kitty terminal in the repo, plus a Firefox window with
 any URLs you saved (`devpit cockpit urls <repo> <url>...`). The terminal gets
 its own window class, `kitty-cockpit`, so a window manager can tell it apart.
 
+Firefox and VS Code in a cockpit run as copies of their own: Firefox with a
+profile in `~/.local/share/devpit/firefox`, VS Code with a data folder in
+`~/.local/share/devpit/vscode`. A cockpit's windows stay open while you work
+elsewhere, and if they belonged to your everyday Firefox and VS Code they would
+keep those running after you close your own windows, so your own session would
+never be saved (and after a reboot only the cockpit's windows would come
+back). Both are set up once from yours: the Firefox profile is a copy without
+its session, caches and site storage, so you stay signed in; VS Code links
+your settings, keybindings and snippets and copies its sign-ins.
+`"own_instances": false` in the config turns this off.
+
 devpit itself never touches windows. Putting them on a workspace, parking
 them and bringing them back is the window manager's side:
 [Ashura](https://github.com/Haise-727/ashura) does it in Hyprland, with a
@@ -79,7 +90,8 @@ keys you want to change:
   "extra_repos": ["~/.config"],
   "stale_unpushed_days": 3,
   "stale_dirty_days": 7,
-  "stash_pile": 3
+  "stash_pile": 3,
+  "own_instances": true
 }
 ```
 

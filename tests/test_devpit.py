@@ -47,6 +47,11 @@ def env(tmp_path, monkeypatch):
     cfg_file = tmp_path / "config.json"
     cfg_file.write_text(json.dumps(cfg))
     monkeypatch.setattr("devpit.config.CONFIG_PATH", cfg_file)
+    # Cockpits copy the Firefox profile and VS Code settings from home: never
+    # the real one in a test.
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
     return {"cfg": cfg, "projects": projects, "tmp": tmp_path}
 
 
@@ -164,6 +169,7 @@ def test_spec_appends_urls_to_firefox_only(env):
     make_repo(env["projects"], "alpha")
     cockpit.add("alpha", env["cfg"])
     cockpit.set_urls("alpha", ["https://a.example", "https://b.example"], env["cfg"])
+    env["cfg"]["own_instances"] = False     # the plain commands (own copies: below)
     launch = cockpit.spec("alpha", env["cfg"])["launch"]
     # --new-window takes one url; the rest follow as tabs
     assert launch[2]["cmd"] == ["firefox", "--new-window", "https://a.example"]
@@ -171,6 +177,73 @@ def test_spec_appends_urls_to_firefox_only(env):
     assert len(launch) == 3
     assert launch[2]["shell"] == "firefox --new-window https://a.example && sleep 1 && firefox --new-tab https://b.example"
     assert "https://a.example" not in launch[0]["cmd"] + launch[1]["cmd"]
+
+
+# ------------------------------------------------------- cockpit's own apps
+def fake_firefox_profile(home: Path) -> Path:
+    base = home / ".mozilla" / "firefox"
+    prof = base / "abc.default-release"
+    (prof / "storage" / "default" / "moz-extension+++x").mkdir(parents=True)
+    (prof / "storage" / "default" / "https+++site.example").mkdir(parents=True)
+    (prof / "sessionstore-backups").mkdir()
+    for f in ["prefs.js", "cookies.sqlite", "logins.json", "sessionstore.jsonlz4"]:
+        (prof / f).write_text(f)
+    (prof / "storage" / "default" / "moz-extension+++x" / "data").write_text("ext")
+    (prof / "storage" / "default" / "https+++site.example" / "data").write_text("site")
+    (base / "profiles.ini").write_text(
+        "[Install1]\nDefault=abc.default-release\n\n"
+        "[Profile0]\nName=default-release\nIsRelative=1\nPath=abc.default-release\n")
+    return prof
+
+
+def test_cockpit_apps_are_their_own_copies(env):
+    """Parked cockpit windows must not keep your everyday Firefox and VS Code
+    running, or your own session is never saved: they get copies of their own."""
+    home = Path(os.environ["HOME"])
+    fake_firefox_profile(home)
+    user = home / ".config" / "Code" / "User"
+    (user / "globalStorage").mkdir(parents=True)
+    (user / "settings.json").write_text("{}")
+    (user / "globalStorage" / "state.vscdb").write_text("signins")
+    (user / "globalStorage" / "storage.json").write_text("windows")
+    make_repo(env["projects"], "alpha")
+    cockpit.add("alpha", env["cfg"])
+    launch = cockpit.spec("alpha", env["cfg"])["launch"]
+    data = Path(env["cfg"]["data_dir"])
+
+    code = launch[0]["cmd"]
+    assert code[:3] == ["code", "--user-data-dir", str(data / "vscode")]
+    mine = data / "vscode" / "User"
+    assert (mine / "settings.json").resolve() == (user / "settings.json")      # shared
+    assert (mine / "globalStorage" / "state.vscdb").read_text() == "signins"   # copied
+    assert not (mine / "globalStorage" / "storage.json").exists()              # not the window list
+
+    ff = launch[2]["cmd"]
+    prof = data / "firefox"
+    assert ff[:3] == ["firefox", "--profile", str(prof)]
+    assert (prof / "cookies.sqlite").exists() and (prof / "logins.json").exists()
+    assert not (prof / "sessionstore.jsonlz4").exists() and not (prof / "sessionstore-backups").exists()
+    assert (prof / "storage" / "default" / "moz-extension+++x" / "data").exists()
+    assert not (prof / "storage" / "default" / "https+++site.example").exists()
+    assert 'browser.startup.page", 1' in (prof / "user.js").read_text()
+    # kitty is its own process anyway
+    assert launch[1]["cmd"][0] == "kitty"
+
+
+def test_cockpit_firefox_cold_start_takes_every_url_at_once(env):
+    make_repo(env["projects"], "alpha")
+    cockpit.add("alpha", env["cfg"])
+    cockpit.set_urls("alpha", ["https://a.example", "https://b.example"], env["cfg"])
+    prof = str(Path(env["cfg"]["data_dir"]) / "firefox")
+    cold = cockpit.spec("alpha", env["cfg"])["launch"][2]
+    # not running: one command (a chain would wait for Firefox to quit)
+    assert cold["cmd"] == ["firefox", "--profile", prof, "https://a.example", "https://b.example"]
+    assert "&&" not in cold["shell"]
+    # running (its lock names a live process): window, then the tab chained
+    os.symlink(f"127.0.0.1:+{os.getpid()}", Path(prof) / "lock")
+    warm = cockpit.spec("alpha", env["cfg"])["launch"][2]
+    assert warm["cmd"] == ["firefox", "--profile", prof, "--new-window", "https://a.example"]
+    assert warm["shell"].endswith(f"firefox --profile {prof} --new-tab https://b.example")
 
 
 def test_spec_shell_form_is_quoted(env):
