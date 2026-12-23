@@ -10,6 +10,7 @@ says so; a permission problem names the permission. No silent failures and no
 generic "something went wrong".
 """
 from __future__ import annotations
+import glob
 import os
 import shutil
 import subprocess
@@ -127,9 +128,14 @@ def preview_venv_remove(path: str, cfg: dict | None = None) -> dict:
     # Two guards, because this deletes a directory tree
     if not (d / "pyvenv.cfg").is_file():
         raise ActionError(f"{d} is not a virtualenv (no pyvenv.cfg) - refusing")
-    roots = [cfg_mod.expand(r).parent for r in cfg["roots"]]
-    if not any(str(d).startswith(str(r)) for r in roots):
-        raise ActionError(f"{d} is outside the configured roots - refusing")
+    projects = [Path(p).resolve() for pattern in cfg["roots"] for p in glob.glob(str(cfg_mod.expand(pattern)))]
+    projects += [cfg_mod.expand(p).resolve() for p in cfg["extra_repos"]]
+    # Inside a project the monitor looks at, and never a project itself: a whole
+    # folder of work can carry a pyvenv.cfg at its top.
+    if d in projects or (d / ".git").exists():
+        raise ActionError(f"{d} is a whole project, not only a virtualenv - refusing")
+    if not any(d.is_relative_to(p) for p in projects):
+        raise ActionError(f"{d} is not inside a project under the configured roots - refusing")
     code, out, _ = _run(["du", "-sm", str(d)], timeout=60)
     mb = out.split("\t", 1)[0] if code == 0 and out.strip() else "?"
     return {

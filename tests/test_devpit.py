@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from devpit import agents, apps, cli, cockpit, identity, notes, repos
+from devpit import actions, agents, apps, cli, cockpit, identity, notes, repos, sizes
 
 
 def git(path: Path, *args: str) -> None:
@@ -398,3 +398,47 @@ def test_setup_keeps_other_settings_and_is_reversible(env, monkeypatch):
 def test_usage_limits_are_read_from_the_report():
     text = "Current session: 12% used · resets 6pm (Asia/Kolkata)\nCurrent week (all models): 40% used"
     assert [(r["label"], r["used"]) for r in agents.parse_limits(text)] == [("Session", 12), ("Week", 40)]
+
+
+# ------------------------------------------------------- sizes and venv removal
+def test_two_clones_of_one_remote_are_measured_apart(env):
+    url = "git@github.com:someone/thing.git"
+    a = make_repo(env["projects"], "thing", url)
+    b = make_repo(env["projects"], "thing-v2", url)
+    data = sizes.scan([a, b], env["cfg"])
+    assert sorted(Path(v["path"]).name for v in data["sizes"].values()) == ["thing", "thing-v2"]
+
+
+def test_an_old_size_is_measured_again(env):
+    a = make_repo(env["projects"], "one")
+    sizes.scan([a], env["cfg"])
+    assert sizes.scan([a], env["cfg"])["measured"] == 0
+    cache = sizes.load_cache(env["cfg"])
+    for entry in cache.values():
+        entry["measured_at"] = "2020-01-01T00:00:00+00:00"
+    sizes.save_cache(cache, env["cfg"])
+    assert sizes.scan([a], env["cfg"])["measured"] == 1
+
+
+def venv_at(path: Path) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "pyvenv.cfg").write_text("version = 3.12\n")
+    return path
+
+
+def test_a_venv_inside_a_project_can_be_removed(env):
+    repo = make_repo(env["projects"], "app")
+    plan = actions.preview_venv_remove(str(venv_at(repo / ".venv")), env["cfg"])
+    assert plan["destructive"]
+
+
+def test_a_folder_that_only_shares_a_prefix_is_refused(env):
+    outside = venv_at(env["tmp"] / "Coding-backup" / "app" / ".venv")
+    with pytest.raises(actions.ActionError, match="not inside a project"):
+        actions.preview_venv_remove(str(outside), env["cfg"])
+
+
+def test_a_project_is_never_removed_as_a_venv(env):
+    repo = make_repo(env["projects"], "app")
+    with pytest.raises(actions.ActionError, match="whole project"):
+        actions.preview_venv_remove(str(venv_at(repo)), env["cfg"])

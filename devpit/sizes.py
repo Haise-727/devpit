@@ -7,7 +7,8 @@ when each subdirectory was measured separately.
 Note for anyone revisiting this: `du` cost tracks the number of files, not bytes.
 gmat-pred is 29 GB but only 11.6k files and measures in 15 ms; node_modules is
 294 MB across 10.6k files and costs about the same. So the cache exists to keep
-the panel's open instant, not because measuring is expensive.
+the panel's open instant, not because measuring is expensive, and a figure older
+than a few minutes is measured again.
 
 `-s` and `--max-depth` are mutually exclusive in GNU du - passing both makes it
 exit immediately and report nothing.
@@ -20,7 +21,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import config as cfg_mod
-from .identity import remote_of, repo_id
+from .identity import repo_id
+
+FRESH_SECONDS = 600
 
 # Directories worth calling out by name, because they are the ones you can act on
 KNOWN_EATERS = {"node_modules", ".venv", "venv", "env", "target", "dist", "build",
@@ -40,6 +43,14 @@ def load_cache(cfg: dict | None = None) -> dict:
 
 def save_cache(cache: dict, cfg: dict | None = None) -> None:
     cache_path(cfg).write_text(json.dumps(cache, indent=2))
+
+
+def fresh(entry: dict) -> bool:
+    try:
+        then = datetime.fromisoformat(entry["measured_at"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return (datetime.now(timezone.utc) - then).total_seconds() < FRESH_SECONDS
 
 
 def measure(path: Path) -> dict | None:
@@ -81,15 +92,16 @@ def measure(path: Path) -> dict | None:
 
 
 def scan(paths: list[Path], cfg: dict | None = None, rescan: bool = False) -> dict:
-    """Measure the given repos, reusing cached values unless rescan is asked for."""
+    """Measure the given repos, reusing recent values unless rescan is asked for."""
     cfg = cfg or cfg_mod.load()
     cache = load_cache(cfg)
     started = time.time()
     measured = 0
     out: dict[str, dict] = {}
     for p in paths:
-        rid = repo_id(p, remote_of(p))
-        if not rescan and rid in cache:
+        # One entry per checkout: two clones of one remote differ in size.
+        rid = repo_id(p, None)
+        if not rescan and fresh(cache.get(rid, {})):
             out[rid] = cache[rid]
             continue
         got = measure(p)
@@ -97,6 +109,9 @@ def scan(paths: list[Path], cfg: dict | None = None, rescan: bool = False) -> di
             got["path"] = str(p)
             out[rid] = cache[rid] = got
             measured += 1
+    # Forget folders that are gone, and entries filed the old way.
+    cache = {k: v for k, v in cache.items()
+             if Path(v.get("path", "")).is_dir() and k == repo_id(Path(v["path"]), None)}
     save_cache(cache, cfg)
     return {
         "sizes": out,
