@@ -46,10 +46,6 @@ FIREFOX_USER_JS = (
 )
 
 
-def enabled(cfg: dict) -> bool:
-    return cfg.get("own_instances", True)
-
-
 # ------------------------------------------------------------------ Firefox
 def default_firefox_profile() -> Path | None:
     """The profile your plain `firefox` starts with, or None."""
@@ -106,17 +102,6 @@ def ensure_firefox(folder: Path) -> Path:
 def firefox_has_session(prof: Path) -> bool:
     """Whether this profile has tabs of its own to bring back."""
     return (prof / "sessionstore.jsonlz4").exists() or (prof / "sessionstore-backups").is_dir()
-
-
-def firefox_running(prof: Path) -> bool:
-    """Whether a Firefox has this profile open: its lock names the process."""
-    try:
-        target = os.readlink(prof / "lock")         # "host:+PID"
-        pid = int(target.rsplit("+", 1)[1])
-        os.kill(pid, 0)
-        return True
-    except (OSError, ValueError, IndexError):
-        return False
 
 
 # ------------------------------------------------------------------ VS Code

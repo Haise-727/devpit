@@ -126,6 +126,10 @@ def pick(options: list[dict], budget: float, quant: str | None = None) -> dict:
         for o in options:
             if is_quant(o, q) and o["gb"] <= budget:
                 return o
+    # None of the usual sizes: the largest that fits is the closest to the original.
+    fits = [o for o in options if o["gb"] <= budget]
+    if fits and not any(is_quant(o, q) for o in options for q in QUANTS):
+        return max(fits, key=lambda o: o["gb"])
     smallest = min(options, key=lambda o: o["gb"])
     raise ModelError(f"nothing fits this machine ({budget} GB); the smallest is "
                      f"{smallest['name']} at {smallest['gb']} GB. Use --quant to force one.")
@@ -137,10 +141,14 @@ def default_name(repo: str) -> str:
 
 def plan(repo: str, cfg: dict, quant: str | None = None, name: str | None = None) -> dict:
     """What `add` would download. Nothing is written."""
+    return todo_for(repo, cfg, pick(choices(list_files(repo)), budget_gb(), quant), name)
+
+
+def todo_for(repo: str, cfg: dict, option: dict, name: str | None = None) -> dict:
+    """The download of one of a repo's `choices`, under a safe folder name."""
     name = name or default_name(repo)
     if not re.fullmatch(r"[\w.-]+", name) or name.startswith("."):
         raise ModelError(f"'{name}' cannot be used as a model name")
-    option = pick(choices(list_files(repo)), budget_gb(), quant)
     return {"repo": repo, "name": name, "gb": option["gb"], "files": option["files"],
             "folder": str(llm_dir(cfg) / name)}
 

@@ -74,6 +74,8 @@ def sync_config(cfg: dict, model: str | None = None) -> dict:
     chosen = default_model(found, data.get("model"), model)
     if chosen:
         data["model"] = chosen
+    elif str(data.get("model", "")).startswith(PROVIDER + "/"):
+        del data["model"]                  # the last local model is gone
     changed = json.dumps(data, sort_keys=True) != before
     if changed:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -81,6 +83,17 @@ def sync_config(cfg: dict, model: str | None = None) -> dict:
             shutil.copy2(path, path.with_name("opencode.json.before-devpit"))
         path.write_text(json.dumps(data, indent=2) + "\n")
     return {"changed": changed, "path": str(path), "model": data.get("model")}
+
+
+def models_changed(cfg: dict) -> None:
+    """After a model is added or removed, tell the server and the agent."""
+    if server.running():
+        if models.installed(cfg):
+            server.start(cfg)              # restarts, so the list is current
+        else:
+            server.stop()
+    if shutil.which("opencode"):
+        sync_config(cfg)
 
 
 def _opencode() -> str:

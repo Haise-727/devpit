@@ -44,6 +44,21 @@ def load() -> dict:
     return cfg
 
 
+def save(updates: dict) -> None:
+    """Change some keys of the config file and keep the rest."""
+    try:
+        data = json.loads(CONFIG_PATH.read_text())
+    except FileNotFoundError:
+        data = {}
+    except ValueError as e:
+        raise ValueError(f"{CONFIG_PATH} is not valid JSON ({e}); fix it first")
+    data.update(updates)
+    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    os.replace(tmp, CONFIG_PATH)
+
+
 def expand(p: str) -> Path:
     return Path(os.path.expanduser(p))
 

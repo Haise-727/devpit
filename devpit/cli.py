@@ -358,10 +358,7 @@ def cmd_model(args) -> int:
             if not args.json:
                 print(f"  {paint(todo['name'], 'bold')}  {todo['gb']} GB into {todo['folder']}")
             done = models_mod.add(todo, None if args.json else _progress)
-            if server_mod.running():
-                server_mod.start(cfg)          # restarts so the new model is listed
-            if shutil.which("opencode"):
-                ai_mod.sync_config(cfg)
+            ai_mod.models_changed(cfg)
             print(json.dumps(done) if args.json else paint(f"\n  ready: {done['name']}", "green"))
             return 0
         # remove
@@ -373,10 +370,7 @@ def cmd_model(args) -> int:
                   f"  would delete {hit['name']} ({hit['gb']} GB). re-run with --yes.")
             return 0
         done = models_mod.remove(args.target, cfg)
-        if server_mod.running():
-            server_mod.stop()
-        if shutil.which("opencode"):
-            ai_mod.sync_config(cfg)
+        ai_mod.models_changed(cfg)
         print(json.dumps(done) if args.json else paint(f"  removed {done['removed']}", "green"))
         return 0
     except (models_mod.ModelError, server_mod.ServerError, ai_mod.AgentError) as e:
@@ -407,6 +401,11 @@ def cmd_server(args) -> int:
         print(f"  GPU      {gpu['used_mib']} of {gpu['total_mib']} MiB, {gpu['temp_c']} C")
     print(f"  RAM      {data['ram_free_gb']} GB free")
     return 0
+
+
+def cmd_ui(args) -> int:
+    from . import tui                      # curses is only needed here
+    return tui.main()
 
 
 def cmd_run(args) -> int:
@@ -560,7 +559,7 @@ def cmd_agent(args) -> int:
                 folder = Path.home()
             else:
                 folder = cockpit_mod.resolve_repo(args.names[0] if args.names else None, cfg)
-            ai_mod.start(folder, cfg, args.model)
+            ai_mod.start(folder, cfg, args.model, ["--session", args.session] if args.session else None)
         except (ai_mod.AgentError, server_mod.ServerError, cockpit_mod.CockpitError) as e:
             return _fail(args, str(e))
     if args.action == "hook":
@@ -615,7 +614,10 @@ def cmd_agent(args) -> int:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="devpit",
                                  description="a developer cockpit for your repos and clutter")
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub = ap.add_subparsers(dest="cmd")
+
+    p = sub.add_parser("ui", help="the terminal interface (also what plain `devpit` opens)")
+    p.set_defaults(func=cmd_ui)
 
     p = sub.add_parser("repos", help="every repo, with git state")
     p.add_argument("--json", action="store_true")
@@ -716,10 +718,16 @@ def main(argv: list[str] | None = None) -> int:
                    help="list running ones (default); start opens opencode on a local model")
     p.add_argument("names", nargs="*", help="for `start`: a repo; for `list`: only these commands")
     p.add_argument("--model", help="for `start`: which installed model")
+    p.add_argument("--session", help="for `start`: continue this chat (devpit chat list)")
     p.add_argument("--user", action="store_true", help="for `start`: your own space, outside any repo")
     p.add_argument("--remove", action="store_true", help="for `setup`: take the hooks out")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_agent)
 
     args = ap.parse_args(argv)
+    if args.cmd is None:
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            ap.print_help()
+            return 2
+        return cmd_ui(args)
     return args.func(args)

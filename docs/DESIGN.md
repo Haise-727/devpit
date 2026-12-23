@@ -1,6 +1,7 @@
 # devpit — design
 
-Status: **planning.** Nothing built yet. Written 2026-09-03.
+These are the first design notes, written on 2026-09-03 before the code. The
+[README](../README.md) describes what devpit does today.
 
 ---
 

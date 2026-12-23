@@ -165,17 +165,22 @@ def memory_gb() -> float:
     return repomode.ram_mb(pids) / 1024
 
 
-def status(cfg: dict) -> dict:
-    up = running()
-    mem = memory_gb() if up else 0.0
-    gpu = None
+def graphics_card() -> dict | None:
+    """GPU memory and temperature, where nvidia-smi can say."""
     try:
         out = subprocess.run(["nvidia-smi", "--query-gpu=memory.used,memory.total,temperature.gpu",
                               "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=10)
         # this driver reports the temperature with decimals
         used, total, temp = (round(float(x)) for x in out.stdout.strip().splitlines()[0].split(","))
-        gpu = {"used_mib": used, "total_mib": total, "temp_c": temp}
     except (OSError, subprocess.SubprocessError, ValueError, IndexError):
-        pass
+        return None
+    return {"used_mib": used, "total_mib": total, "temp_c": temp}
+
+
+def status(cfg: dict, gpu: bool = True) -> dict:
+    """`gpu=False` skips the graphics card: asking wakes a sleeping laptop GPU, so
+    a screen that keeps polling should only ask while it shows the answer."""
+    up = running()
     return {"running": up, "url": url(cfg), "loaded": loaded(cfg) if up else [],
-            "memory_gb": round(mem, 1), "ram_free_gb": round(_meminfo("MemAvailable"), 1), "gpu": gpu}
+            "memory_gb": round(memory_gb() if up else 0.0, 1),
+            "ram_free_gb": round(_meminfo("MemAvailable"), 1), "gpu": graphics_card() if gpu else None}
