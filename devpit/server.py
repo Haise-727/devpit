@@ -19,6 +19,7 @@ from pathlib import Path
 
 from . import config as cfg_mod
 from . import models
+from . import repomode
 
 UNIT = "devpit-llm"
 KEEP_FREE_GB = 6          # RAM the server may never take, for the desktop
@@ -146,15 +147,27 @@ def unload(cfg: dict) -> list[str]:
             _get(cfg, "/models/unload", {"model": name}, timeout=60)
         except (urllib.error.URLError, OSError, ValueError):
             pass
+    # The server answers before the model is gone; wait so the caller sees it gone.
+    deadline = time.monotonic() + 30
+    while names and time.monotonic() < deadline and set(names) & set(loaded(cfg)):
+        time.sleep(0.2)
     return names
+
+
+def memory_gb() -> float:
+    """RAM the server's processes hold now. The unit's own counter also includes
+    the model file lingering in the disk cache, which the system takes back freely."""
+    group = _systemctl("show", UNIT, "-p", "ControlGroup", "--value").stdout.strip()
+    try:
+        pids = [int(p) for p in Path(f"/sys/fs/cgroup{group}/cgroup.procs").read_text().split()]
+    except (OSError, ValueError):
+        return 0.0
+    return repomode.ram_mb(pids) / 1024
 
 
 def status(cfg: dict) -> dict:
     up = running()
-    mem = 0.0
-    if up:
-        raw = _systemctl("show", UNIT, "-p", "MemoryCurrent", "--value").stdout.strip()
-        mem = int(raw) / 1e9 if raw.isdigit() else 0.0
+    mem = memory_gb() if up else 0.0
     gpu = None
     try:
         out = subprocess.run(["nvidia-smi", "--query-gpu=memory.used,memory.total,temperature.gpu",
