@@ -7,6 +7,7 @@ SSH, and drivable by an agent.
 from __future__ import annotations
 import argparse
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -18,6 +19,9 @@ from . import actions as actions_mod
 from . import monitor as monitor_mod
 from . import sizes as sizes_mod
 from . import agents as agents_mod
+from . import ai as ai_mod
+from . import models as models_mod
+from . import server as server_mod
 
 C = {"reset": "\033[0m", "dim": "\033[2m", "bold": "\033[1m",
      "red": "\033[31m", "green": "\033[32m", "yellow": "\033[33m",
@@ -179,8 +183,16 @@ def cmd_do(args) -> int:
         print(paint(f"  {e}", "red"), file=sys.stderr)
         return 1
 
-    if args.json and not args.yes:
-        print(json.dumps(plan, indent=2))
+    if args.json:
+        # JSON output is only JSON: the preview without --yes, else the result.
+        if not args.yes:
+            print(json.dumps(plan, indent=2))
+            return 0
+        try:
+            print(json.dumps(actions_mod.execute(plan, cfg), indent=2))
+        except actions_mod.ActionError as e:
+            print(json.dumps({"ok": False, "error": str(e)}))
+            return 1
         return 0
 
     # Preview. Nothing has happened yet.
@@ -201,10 +213,7 @@ def cmd_do(args) -> int:
     except actions_mod.ActionError as e:
         print(paint(f"    failed: {e}", "red"), file=sys.stderr)
         return 1
-    if args.json:
-        print(json.dumps(result, indent=2))
-    else:
-        print(paint(f"    {result['message']}", "green"))
+    print(paint(f"    {result['message']}", "green"))
     return 0
 
 
@@ -313,7 +322,147 @@ def cmd_cockpit(args) -> int:
     return 0
 
 
+def _fail(args, message: str) -> int:
+    if getattr(args, "json", False):
+        print(json.dumps({"error": message}))
+    else:
+        print(paint(f"  {message}", "red"), file=sys.stderr)
+    return 1
+
+
+def _progress(name: str, have: int, size: int) -> None:
+    if sys.stderr.isatty():
+        print(f"\r  {name}  {have / 1e9:5.1f} of {size / 1e9:.1f} GB", end="", file=sys.stderr, flush=True)
+
+
+def cmd_model(args) -> int:
+    cfg = cfg_mod.load()
+    try:
+        if args.action == "list":
+            data = {"models": models_mod.installed(cfg), "store": str(models_mod.llm_dir(cfg)),
+                    "budget_gb": models_mod.budget_gb()}
+            if args.json:
+                print(json.dumps(data, indent=2))
+                return 0
+            for m in data["models"]:
+                print(f"  {paint(m['name'], 'bold'):<40} {m['gb']:>5} GB{'  images' if m['mmproj'] else ''}")
+            if not data["models"]:
+                print(paint("  none yet - devpit model add <owner/model-GGUF>", "dim"))
+            print(paint(f"\n  {data['store']}  (this machine runs files up to about {data['budget_gb']} GB)", "dim"))
+            return 0
+        if not args.target:
+            return _fail(args, "name a model" if args.action == "remove" else "name a repo: owner/model-GGUF")
+        if args.action == "add":
+            todo = models_mod.plan(args.target, cfg, args.quant, args.name)
+            if not args.json:
+                print(f"  {paint(todo['name'], 'bold')}  {todo['gb']} GB into {todo['folder']}")
+            done = models_mod.add(todo, None if args.json else _progress)
+            if server_mod.running():
+                server_mod.start(cfg)          # restarts so the new model is listed
+            if shutil.which("opencode"):
+                ai_mod.sync_config(cfg)
+            print(json.dumps(done) if args.json else paint(f"\n  ready: {done['name']}", "green"))
+            return 0
+        # remove
+        hit = next((m for m in models_mod.installed(cfg) if m["name"] == args.target), None)
+        if not hit:
+            return _fail(args, f"no model called {args.target}")
+        if not args.yes:
+            print(json.dumps(hit) if args.json else
+                  f"  would delete {hit['name']} ({hit['gb']} GB). re-run with --yes.")
+            return 0
+        done = models_mod.remove(args.target, cfg)
+        if server_mod.running():
+            server_mod.stop()
+        if shutil.which("opencode"):
+            ai_mod.sync_config(cfg)
+        print(json.dumps(done) if args.json else paint(f"  removed {done['removed']}", "green"))
+        return 0
+    except (models_mod.ModelError, server_mod.ServerError, ai_mod.AgentError) as e:
+        return _fail(args, str(e))
+
+
+def cmd_server(args) -> int:
+    cfg = cfg_mod.load()
+    try:
+        if args.action == "start":
+            server_mod.start(cfg)
+        elif args.action == "stop":
+            server_mod.stop()
+        elif args.action == "unload":
+            server_mod.unload(cfg)
+    except server_mod.ServerError as e:
+        return _fail(args, str(e))
+    data = server_mod.status(cfg)
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return 0
+    state = paint("running", "green") if data["running"] else paint("stopped", "dim")
+    print(f"  server   {state}  {data['url'] if data['running'] else ''}")
+    if data["running"]:
+        print(f"  loaded   {', '.join(data['loaded']) or 'nothing'}  ({data['memory_gb']} GB)")
+    gpu = data["gpu"]
+    if gpu:
+        print(f"  GPU      {gpu['used_mib']} of {gpu['total_mib']} MiB, {gpu['temp_c']} C")
+    print(f"  RAM      {data['ram_free_gb']} GB free")
+    return 0
+
+
+def _folder(args, cfg):
+    """The folder a chat command works on: --user is your home, else a repo."""
+    if args.user:
+        return Path.home()
+    return cockpit_mod.resolve_repo(args.repo, cfg)
+
+
+def cmd_chat(args) -> int:
+    cfg = cfg_mod.load()
+    try:
+        folder = _folder(args, cfg)
+        if args.action == "list":
+            rows = ai_mod.chats(folder)
+            if args.json:
+                print(json.dumps({"folder": str(folder), "chats": rows}, indent=2))
+                return 0
+            for c in rows:
+                print(f"  {paint(c['id'], 'dim')}  {c.get('title', '')[:60]}")
+            if not rows:
+                print(paint("  no chats here yet - devpit agent start", "dim"))
+            return 0
+        if not args.id:
+            return _fail(args, "give a chat id (devpit chat list), or an export file for import")
+        if args.action == "export":
+            data = ai_mod.export(folder, args.id)
+            print(json.dumps(data))
+            return 0
+        # import: a file, or a chat id of another repo (--from)
+        source = Path(args.id)
+        if source.is_file():
+            data = json.loads(source.read_text())
+        else:
+            if not args.source:
+                return _fail(args, "say where the chat is: --from <repo> (or 'user')")
+            src = Path.home() if args.source == "user" else cockpit_mod.resolve_repo(args.source, cfg)
+            data = ai_mod.export(src, args.id)
+        new = ai_mod.import_chat(data, folder)
+        print(json.dumps({"id": new, "folder": str(folder)}) if args.json
+              else paint(f"  imported into {folder.name} as {new}", "green"))
+        return 0
+    except (ai_mod.AgentError, cockpit_mod.CockpitError, ValueError, OSError) as e:
+        return _fail(args, str(e))
+
+
 def cmd_agent(args) -> int:
+    if args.action == "start":
+        cfg = cfg_mod.load()
+        try:
+            if args.user:
+                folder = Path.home()
+            else:
+                folder = cockpit_mod.resolve_repo(args.names[0] if args.names else None, cfg)
+            ai_mod.start(folder, cfg, args.model)
+        except (ai_mod.AgentError, server_mod.ServerError, cockpit_mod.CockpitError) as e:
+            return _fail(args, str(e))
     if args.action == "hook":
         agents_mod.hook()
         return 0
@@ -408,11 +557,36 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_cockpit)
 
-    p = sub.add_parser("agent", help="coding agents running, and Claude Code usage")
+    p = sub.add_parser("model", help="local models, shared by every app")
+    p.add_argument("action", nargs="?", default="list", choices=["list", "add", "remove"])
+    p.add_argument("target", nargs="?", help="add: owner/model-GGUF on Hugging Face; remove: a name")
+    p.add_argument("--quant", help="for add: this exact size, such as Q4_K_M")
+    p.add_argument("--name", help="for add: what to call it")
+    p.add_argument("--yes", action="store_true", help="for remove: really delete")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_model)
+
+    p = sub.add_parser("server", help="the model server every app can use")
+    p.add_argument("action", nargs="?", default="status", choices=["status", "start", "stop", "unload"])
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_server)
+
+    p = sub.add_parser("chat", help="agent chats: per repo, copied only when you ask")
+    p.add_argument("action", nargs="?", default="list", choices=["list", "export", "import"])
+    p.add_argument("id", nargs="?", help="a chat id; for import also an export file")
+    p.add_argument("--repo", help="the repo (default: the one you are in)")
+    p.add_argument("--user", action="store_true", help="your own space, outside any repo")
+    p.add_argument("--from", dest="source", help="for import: the repo holding the chat, or 'user'")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_chat)
+
+    p = sub.add_parser("agent", help="start a coding agent; which agents are running; usage")
     p.add_argument("action", nargs="?", default="list",
-                   choices=["list", "usage", "setup", "path", "hook", "prune"],
-                   help="list running ones (default); setup adds the Claude Code hooks")
-    p.add_argument("names", nargs="*", help="for `list`: only these commands")
+                   choices=["list", "start", "usage", "setup", "path", "hook", "prune"],
+                   help="list running ones (default); start opens opencode on a local model")
+    p.add_argument("names", nargs="*", help="for `start`: a repo; for `list`: only these commands")
+    p.add_argument("--model", help="for `start`: which installed model")
+    p.add_argument("--user", action="store_true", help="for `start`: your own space, outside any repo")
     p.add_argument("--remove", action="store_true", help="for `setup`: take the hooks out")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_agent)

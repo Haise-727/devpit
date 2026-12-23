@@ -5,7 +5,7 @@ machine runs with no config at all, and ~/.config/devpit/config.json only needs
 the keys you want to change.
 """
 from __future__ import annotations
-import json, os
+import json, os, sys
 from pathlib import Path
 
 CONFIG_PATH = Path(os.environ.get("DEVPIT_CONFIG",
@@ -20,6 +20,10 @@ DEFAULTS = {
     # Repos outside the roots that should still be tracked
     "extra_repos": [],
     "data_dir":  "~/.local/share/devpit",
+    # Local models, shared by every app. Big: point it at a roomy drive.
+    "model_store": "~/.local/share/devpit/models",
+    "llm_port": 9931,           # llama.cpp's own default, so other apps find it
+    "llm_context": 32768,       # tokens a chat can hold
     # Thresholds for the flags in repos.py. Days.
     "stale_unpushed_days": 3,
     "stale_dirty_days": 7,
@@ -35,7 +39,8 @@ def load() -> dict:
         pass
     except json.JSONDecodeError as e:
         # A broken config must not take the tool down - say so and use defaults.
-        print(f"devpit: ignoring malformed {CONFIG_PATH}: {e}", flush=True)
+        # stderr: stdout may be the JSON a panel is reading
+        print(f"devpit: ignoring malformed {CONFIG_PATH}: {e}", file=sys.stderr, flush=True)
     return cfg
 
 
