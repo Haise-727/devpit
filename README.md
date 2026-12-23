@@ -33,6 +33,8 @@ devpit note add "try the new schema"  # a note on the repo you are in
 devpit note                 # notes for this repo
 devpit cockpit add          # opt this repo in to cockpits
 devpit cockpit spec myapp   # what opening that repo's cockpit launches
+devpit agent                # coding agents running, and whether each is busy
+devpit agent usage          # Claude Code limits and tokens
 ```
 
 Add `--json` to any command for machine readable output.
@@ -78,6 +80,21 @@ devpit itself never touches windows. Putting them on a workspace, parking
 them and bringing them back is the window manager's side:
 [Ashura](https://github.com/Haise-727/ashura) does it in Hyprland, with a
 cockpit space of its own and a picker in the shell.
+
+## Agents
+
+`devpit agent` finds coding agents (Claude Code, Codex, Aider, Gemini and
+others) by their process and says whether each one is working.
+
+`devpit agent setup` adds hooks to Claude Code so that a session also says when
+it needs you, has finished or has failed. The hooks are merged into
+`~/.claude/settings.json`, which is copied aside first, and
+`devpit agent setup --remove` takes them out. They print nothing and never fail.
+The file to watch is the one `devpit agent path` names.
+
+`devpit agent usage` shows the session and weekly limits as Claude Code reports
+them (`claude -p /usage`, no model call) and counts tokens from its local
+transcripts. Nothing is sent anywhere and no sign-in file is read.
 
 ## Configuration
 

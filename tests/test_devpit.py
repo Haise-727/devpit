@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from devpit import cli, cockpit, identity, notes, repos
+from devpit import agents, cli, cockpit, identity, notes, repos
 
 
 def git(path: Path, *args: str) -> None:
@@ -349,3 +349,65 @@ def test_notes_add_and_parse(env):
     assert parsed["pinned"].strip() == "always run tests"
     assert any("second thought" in e for e in parsed["entries"])
     assert any("first thought" in e for e in parsed["entries"])
+
+
+# -------------------------------------------------------------------- agents
+def event(name, **more):
+    return {"session_id": "s1", "hook_event_name": name, "cwd": "/tmp/x", **more}
+
+
+def state(env):
+    return agents.sessions(env["cfg"]).get("s1", {}).get("state")
+
+
+def test_a_session_follows_its_hooks(env):
+    cfg = env["cfg"]
+    agents.handle(event("UserPromptSubmit"), cfg)
+    assert state(env) == "working"
+    agents.handle(event("PermissionRequest", tool_name="Bash"), cfg)
+    assert agents.sessions(cfg)["s1"]["detail"] == "wants to use Bash"
+    agents.handle(event("Stop"), cfg)
+    assert state(env) == "done"
+    agents.handle(event("SessionEnd"), cfg)
+    assert state(env) is None
+
+
+def test_a_subagent_only_clears_its_own_question(env):
+    cfg = env["cfg"]
+    agents.handle(event("PermissionRequest", tool_name="Bash", agent_id="a"), cfg)
+    agents.handle(event("PostToolUse", agent_id="a"), cfg)
+    assert state(env) == "working"
+    agents.handle(event("Stop"), cfg)
+    agents.handle(event("PostToolUse", agent_id="a"), cfg)
+    assert state(env) == "done"
+
+
+def test_prune_drops_sessions_without_a_process(env):
+    cfg = env["cfg"]
+    agents.state_path(cfg).write_text(json.dumps({"sessions": {"s1": {"pid": 2 ** 30}}}))
+    agents.prune(cfg)
+    assert agents.sessions(cfg) == {}
+
+
+def test_setup_keeps_other_settings_and_is_reversible(env, monkeypatch):
+    claude = env["tmp"] / "claude"
+    claude.mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude))
+    mine = {"type": "command", "command": "echo mine"}
+    old = {"type": "command", "command": agents.OLD_MARKS[0]}
+    original = {"theme": "dark", "hooks": {"Stop": [{"hooks": [mine, old]}]}}
+    (claude / "settings.json").write_text(json.dumps(original))
+
+    assert agents.setup()["changed"]
+    assert not agents.setup()["changed"]
+    text = (claude / "settings.json").read_text()
+    assert "echo mine" in text and agents.OLD_MARKS[0] not in text
+
+    agents.setup(remove=True)
+    assert json.loads((claude / "settings.json").read_text()) == {
+        "theme": "dark", "hooks": {"Stop": [{"hooks": [mine]}]}}
+
+
+def test_usage_limits_are_read_from_the_report():
+    text = "Current session: 12% used · resets 6pm (Asia/Kolkata)\nCurrent week (all models): 40% used"
+    assert [(r["label"], r["used"]) for r in agents.parse_limits(text)] == [("Session", 12), ("Week", 40)]

@@ -17,6 +17,7 @@ from . import repos as repos_mod
 from . import actions as actions_mod
 from . import monitor as monitor_mod
 from . import sizes as sizes_mod
+from . import agents as agents_mod
 
 C = {"reset": "\033[0m", "dim": "\033[2m", "bold": "\033[1m",
      "red": "\033[31m", "green": "\033[32m", "yellow": "\033[33m",
@@ -312,6 +313,56 @@ def cmd_cockpit(args) -> int:
     return 0
 
 
+def cmd_agent(args) -> int:
+    if args.action == "hook":
+        agents_mod.hook()
+        return 0
+    if args.action == "prune":
+        agents_mod.prune()
+        return 0
+    if args.action == "path":
+        print(agents_mod.state_path())
+        return 0
+    if args.action == "setup":
+        try:
+            result = agents_mod.setup(remove=args.remove)
+        except ValueError as e:
+            print(paint(f"  {e}", "red"), file=sys.stderr)
+            return 1
+        if args.json:
+            print(json.dumps(result, indent=2))
+        elif result["changed"]:
+            if result["copy"]:
+                print(f"  kept a copy: {result['copy']}")
+            print(f"  hooks {'removed from' if args.remove else 'added to'} {result['settings']}")
+        else:
+            print("  nothing to change")
+        return 0
+    if args.action == "usage":
+        data = agents_mod.usage()
+        if args.json:
+            print(json.dumps(data))
+            return 0
+        for row in data["limits"]:
+            resets = f"resets {row['resets']}" if row["resets"] else ""
+            print(f"  {row['label']:<18} {row['used']:>3}%  {paint(resets, 'dim')}")
+        for name in ("today", "week"):
+            t = data["tokens"][name]
+            print(f"  {name:<18} {t['input'] + t['output']:,} tokens in {t['replies']} replies")
+        return 0
+
+    found = agents_mod.running(args.names or None)
+    if args.json:
+        print(json.dumps({"running": found}))
+        return 0
+    if not found:
+        print(paint("  no agents running", "dim"))
+    for a in found:
+        colour = {"needs": "red", "working": "green"}.get(a["state"], "dim")
+        print(f"  {paint(a['command'], 'bold'):<22} {paint(a['state'], colour):<18} {a['cwd']}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="devpit",
                                  description="a developer cockpit for your repos and clutter")
@@ -356,6 +407,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("urls", nargs="*", help="for `urls`: the full list of URLs to open (empty clears)")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_cockpit)
+
+    p = sub.add_parser("agent", help="coding agents running, and Claude Code usage")
+    p.add_argument("action", nargs="?", default="list",
+                   choices=["list", "usage", "setup", "path", "hook", "prune"],
+                   help="list running ones (default); setup adds the Claude Code hooks")
+    p.add_argument("names", nargs="*", help="for `list`: only these commands")
+    p.add_argument("--remove", action="store_true", help="for `setup`: take the hooks out")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_agent)
 
     args = ap.parse_args(argv)
     return args.func(args)
