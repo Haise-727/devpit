@@ -21,6 +21,7 @@ from . import sizes as sizes_mod
 from . import agents as agents_mod
 from . import ai as ai_mod
 from . import models as models_mod
+from . import repomode as repo_mod
 from . import server as server_mod
 
 C = {"reset": "\033[0m", "dim": "\033[2m", "bold": "\033[1m",
@@ -408,6 +409,105 @@ def cmd_server(args) -> int:
     return 0
 
 
+def cmd_run(args) -> int:
+    cfg = cfg_mod.load()
+    try:
+        repo_mod.run(args.repo, args.command, cfg)
+    except (cockpit_mod.CockpitError, OSError) as e:
+        return _fail(args, str(e))
+    return 0
+
+
+def cmd_open(args) -> int:
+    cfg = cfg_mod.load()
+    try:
+        data = repo_mod.open_repo(args.repo, cfg)
+    except (cockpit_mod.CockpitError, OSError) as e:
+        return _fail(args, str(e))
+    if args.json:
+        print(json.dumps(data))
+    elif data["already_open"]:
+        print(f"  {data['repo']} is already open")
+    else:
+        print(f"  {paint(data['repo'], 'bold')}  started {', '.join(data['started'])}")
+    return 0
+
+
+def cmd_close(args) -> int:
+    cfg = cfg_mod.load()
+    try:
+        data = repo_mod.close_repo(args.repo, cfg, force=args.force)
+    except (cockpit_mod.CockpitError, OSError) as e:
+        return _fail(args, str(e))
+    if args.json:
+        print(json.dumps(data))
+    elif data["closed"] == "handed off":
+        print(f"  closing {data['repo']}")
+    elif data["closed"]:
+        print(paint(f"  closed {data['repo']}", "green"))
+    else:
+        print(paint(f"  {data['repo']} is still open: {'; '.join(data['left'][:4])}", "yellow"))
+        if data.get("running"):
+            print(f"  still running there: {', '.join(data['running'][:8])}")
+        print(paint("  answer the window, or re-run with --force", "dim"))
+    return 0 if data["closed"] else 1
+
+
+def cmd_status(args) -> int:
+    cfg = cfg_mod.load()
+    try:
+        data = repo_mod.status(cfg)
+        data["server"] = server_mod.status(cfg)
+    except cockpit_mod.CockpitError as e:
+        return _fail(args, str(e))
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return 0
+    for r in data["repos"]:
+        state = paint(f"open  {r['windows']} windows  {_mb(r['ram_mb'])}", "green") if r["open"] else paint("closed", "dim")
+        print(f"  {paint(r['name'], 'bold'):<28} {state}")
+    if not data["repos"]:
+        print(paint("  no repos in repo mode yet - devpit open <repo>", "dim"))
+    srv = data["server"]
+    print(f"\n  models    {', '.join(srv['loaded']) or ('server idle' if srv['running'] else 'server off')}")
+    print(f"  RAM free  {srv['ram_free_gb']} GB")
+    return 0
+
+
+def cmd_apps(args) -> int:
+    cfg = cfg_mod.load()
+    try:
+        if args.apps:
+            entry = cockpit_mod.set_apps(args.repo, args.apps, cfg)["cockpit"]
+        else:
+            entry = repo_mod.entry(args.repo, cfg)
+    except cockpit_mod.CockpitError as e:
+        return _fail(args, str(e))
+    if args.json:
+        print(json.dumps(entry))
+    else:
+        for item in entry["launch"]:
+            print("  " + " ".join(item["cmd"]))
+    return 0
+
+
+def cmd_doctor(args) -> int:
+    cfg = cfg_mod.load()
+    try:
+        data = repo_mod.doctor(cfg)
+    except cockpit_mod.CockpitError as e:
+        return _fail(args, str(e))
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return 0
+    for w in data["windows"]:
+        who = paint(w["repo"], "green") if w["repo"] else paint("stray", "red") if w["stray"] else paint("-", "dim")
+        print(f"  {who:<28} {w['class'][:16]:<18} {w['title'][:44]}")
+    if not data["windows"]:
+        print(paint("  no windows to check (needs Hyprland)", "dim"))
+    return 0
+
+
 def _folder(args, cfg):
     """The folder a chat command works on: --user is your home, else a repo."""
     if args.user:
@@ -556,6 +656,36 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("urls", nargs="*", help="for `urls`: the full list of URLs to open (empty clears)")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_cockpit)
+
+    p = sub.add_parser("open", help="repo mode: start a repo's own apps")
+    p.add_argument("repo", nargs="?", help="default: the repo you are in")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_open)
+
+    p = sub.add_parser("close", help="repo mode: close everything a repo started")
+    p.add_argument("repo")
+    p.add_argument("--force", action="store_true", help="close even with unsaved work")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_close)
+
+    p = sub.add_parser("status", help="what is open, and the RAM it uses")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("apps", help="what opening a repo launches")
+    p.add_argument("repo")
+    p.add_argument("apps", nargs="*", help="code, kitty, firefox or any command; none shows the list")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_apps)
+
+    p = sub.add_parser("doctor", help="which repo owns each window")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_doctor)
+
+    p = sub.add_parser("run", help="run one program as part of a repo")
+    p.add_argument("repo")
+    p.add_argument("command", nargs=argparse.REMAINDER)
+    p.set_defaults(func=cmd_run)
 
     p = sub.add_parser("model", help="local models, shared by every app")
     p.add_argument("action", nargs="?", default="list", choices=["list", "add", "remove"])

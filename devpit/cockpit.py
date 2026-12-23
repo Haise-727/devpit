@@ -17,11 +17,11 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import apps
 from . import config as cfg_mod
 from . import repos as repos_mod
 from .identity import remote_of, repo_id
@@ -65,13 +65,26 @@ def _save(data: dict, cfg: dict) -> None:
 KITTY_CLASS = "kitty-cockpit"
 
 
+# The programs `devpit apps` knows by name. Anything else is run as written.
+def app_command(app: str, path: Path) -> list[str]:
+    if app == "code":
+        return ["code", str(path)]
+    if app == "kitty":
+        return ["kitty", "--class", KITTY_CLASS, "--directory", str(path)]
+    if app == "firefox":
+        return ["firefox"]
+    return shlex.split(app)
+
+
 def default_launch(path: Path) -> list[dict]:
-    """VS Code and kitty in the repo, and a fresh Firefox window."""
-    return [
-        {"cmd": ["code", str(path)]},
-        {"cmd": ["kitty", "--class", KITTY_CLASS, "--directory", str(path)]},
-        {"cmd": ["firefox", "--new-window"]},
-    ]
+    """VS Code, kitty and Firefox."""
+    return [{"cmd": app_command(a, path)} for a in ("code", "kitty", "firefox")]
+
+
+def devpit_command() -> str:
+    """This devpit, by full path: a window manager may not have it on PATH."""
+    here = Path(__file__).resolve().parent.parent / "bin" / "devpit"
+    return str(here) if here.is_file() else (shutil.which("devpit") or "devpit")
 
 
 def cockpit_id(path: Path) -> str:
@@ -169,8 +182,8 @@ def remove(ref: str, cfg: dict | None = None) -> dict:
 
 
 def spec(ref: str, cfg: dict | None = None) -> dict:
-    """What opening this cockpit should launch, with the URL list appended to the
-    Firefox command so a fresh window opens on them."""
+    """What opening this cockpit should launch. Each command goes through
+    `devpit run`, which keeps it inside the repo."""
     cfg = cfg or cfg_mod.load()
     data = load(cfg)
     for c in data["cockpits"]:
@@ -179,44 +192,29 @@ def spec(ref: str, cfg: dict | None = None) -> dict:
             launch = []
             for item in c["launch"]:
                 cmd = list(item["cmd"])
-                if cmd and cmd[0] == "firefox":
-                    launch.append(_firefox_launch(cmd, urls, cfg))
-                else:
-                    # VS Code (and anything else apps knows) in its own copy
-                    cmd = apps.own_instance(cmd, cfg)
-                    launch.append({"cmd": cmd, "shell": shlex.join(cmd)})
+                app = Path(cmd[0]).name
+                if app == "firefox":
+                    # --new-window takes exactly one address, so leave it out
+                    cmd = [a for a in cmd if a != "--new-window"] + urls
+                if cfg.get("own_instances", True):
+                    cmd = [devpit_command(), "run", c["id"], *cmd]
+                launch.append({"app": app, "cmd": cmd, "shell": shlex.join(cmd)})
             return {"id": c["id"], "name": c["name"], "path": c["path"],
                     "exists": Path(c["path"]).is_dir(), "launch": launch,
                     "unique_name": name_is_unique(c["name"], cfg)}
     raise CockpitError(f"{ref} has no cockpit")
 
 
-def _firefox_launch(cmd: list[str], urls: list[str], cfg: dict) -> dict:
-    """The Firefox item of a spec, with the saved URLs.
-
-    "shell" is the command quoted for a shell, for callers that can only run a
-    string (Hyprland's exec). --new-window takes ONE url, so the rest open as
-    tabs, chained after the window command: started together, a tab can land
-    in another window or hit Firefox's profile lock. But a chain only works
-    when that Firefox is already running (the command hands the URL over and
-    returns). Started cold, the first command IS Firefox and returns when it
-    quits, so then every URL goes on its command line, as the window's tabs.
-    """
-    rest = cmd[1:]                                      # e.g. --new-window
-    # A command that already names its profile keeps it.
-    picked = "--profile" in rest or "-P" in rest
-    base = ["firefox"] if picked else apps.own_instance(["firefox"], cfg)   # firefox [--profile P]
-    own = base[1:2] == ["--profile"]
-    if urls and own and not apps.firefox_running(Path(base[2])):
-        full = base + urls
-        return {"cmd": full, "shell": shlex.join(full)}
-    window = base + rest + urls[:1]
-    item = {"cmd": window, "shell": shlex.join(window)}
-    tabs = [base + ["--new-tab", u] for u in urls[1:]]
-    if tabs:
-        item["shell"] = " && sleep 1 && ".join([item["shell"]] + [shlex.join(t) for t in tabs])
-        item["tabs"] = tabs
-    return item
+def set_apps(ref: str, apps: list[str], cfg: dict | None = None) -> dict:
+    """Choose what opening a cockpit launches."""
+    cfg = cfg or cfg_mod.load()
+    data = load(cfg)
+    for c in data["cockpits"]:
+        if ref in (c["name"], c["id"], c["path"]):
+            c["launch"] = [{"cmd": app_command(a, Path(c["path"]))} for a in apps]
+            _save(data, cfg)
+            return {"cockpit": c}
+    raise CockpitError(f"{ref} has no cockpit")
 
 
 def listing(cfg: dict | None = None, with_state: bool = True) -> dict:

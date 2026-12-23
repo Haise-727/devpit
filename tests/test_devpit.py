@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from devpit import agents, cli, cockpit, identity, notes, repos
+from devpit import agents, apps, cli, cockpit, identity, notes, repos
 
 
 def git(path: Path, *args: str) -> None:
@@ -165,18 +165,25 @@ def test_default_launch_is_code_kitty_firefox(env):
     assert entry["launch"][0]["cmd"][1] == str(a.resolve())
 
 
-def test_spec_appends_urls_to_firefox_only(env):
+def test_spec_runs_everything_inside_the_repo(env):
     make_repo(env["projects"], "alpha")
-    cockpit.add("alpha", env["cfg"])
+    entry = cockpit.add("alpha", env["cfg"])["cockpit"]
     cockpit.set_urls("alpha", ["https://a.example", "https://b.example"], env["cfg"])
-    env["cfg"]["own_instances"] = False     # the plain commands (own copies: below)
     launch = cockpit.spec("alpha", env["cfg"])["launch"]
-    # --new-window takes one url; the rest follow as tabs
-    assert launch[2]["cmd"] == ["firefox", "--new-window", "https://a.example"]
-    # tabs are chained after the window, in one shell command, not raced
-    assert len(launch) == 3
-    assert launch[2]["shell"] == "firefox --new-window https://a.example && sleep 1 && firefox --new-tab https://b.example"
-    assert "https://a.example" not in launch[0]["cmd"] + launch[1]["cmd"]
+    assert [x["app"] for x in launch] == ["code", "kitty", "firefox"]
+    for item in launch:
+        assert item["cmd"][1:3] == ["run", entry["id"]] and item["cmd"][0].endswith("devpit")
+    assert launch[2]["cmd"][3:] == ["firefox", "https://a.example", "https://b.example"]
+    env["cfg"]["own_instances"] = False                      # your everyday apps
+    assert cockpit.spec("alpha", env["cfg"])["launch"][0]["cmd"][0] == "code"
+
+
+def test_apps_can_be_chosen(env):
+    a = make_repo(env["projects"], "alpha")
+    cockpit.add("alpha", env["cfg"])
+    launch = cockpit.set_apps("alpha", ["kitty", "obsidian --new"], env["cfg"])["cockpit"]["launch"]
+    assert launch[0]["cmd"][:3] == ["kitty", "--class", cockpit.KITTY_CLASS]
+    assert launch[1]["cmd"] == ["obsidian", "--new"]
 
 
 # ------------------------------------------------------- cockpit's own apps
@@ -196,9 +203,8 @@ def fake_firefox_profile(home: Path) -> Path:
     return prof
 
 
-def test_cockpit_apps_are_their_own_copies(env):
-    """Parked cockpit windows must not keep your everyday Firefox and VS Code
-    running, or your own session is never saved: they get copies of their own."""
+def test_each_repo_gets_its_own_copies(env):
+    """Two repos never share a browser or editor, and neither is your own."""
     home = Path(os.environ["HOME"])
     fake_firefox_profile(home)
     user = home / ".config" / "Code" / "User"
@@ -206,44 +212,25 @@ def test_cockpit_apps_are_their_own_copies(env):
     (user / "settings.json").write_text("{}")
     (user / "globalStorage" / "state.vscdb").write_text("signins")
     (user / "globalStorage" / "storage.json").write_text("windows")
-    make_repo(env["projects"], "alpha")
-    cockpit.add("alpha", env["cfg"])
-    launch = cockpit.spec("alpha", env["cfg"])["launch"]
-    data = Path(env["cfg"]["data_dir"])
 
-    code = launch[0]["cmd"]
-    assert code[:3] == ["code", "--user-data-dir", str(data / "vscode")]
-    mine = data / "vscode" / "User"
+    one, two = env["tmp"] / "repos" / "one", env["tmp"] / "repos" / "two"
+    code = apps.own_instance(["code", "/x"], one)
+    assert code == ["code", "--user-data-dir", str(one / "vscode"), "/x"]
+    assert apps.own_instance(["code", "/x"], two)[2] == str(two / "vscode")
+    mine = one / "vscode" / "User"
     assert (mine / "settings.json").resolve() == (user / "settings.json")      # shared
     assert (mine / "globalStorage" / "state.vscdb").read_text() == "signins"   # copied
     assert not (mine / "globalStorage" / "storage.json").exists()              # not the window list
 
-    ff = launch[2]["cmd"]
-    prof = data / "firefox"
-    assert ff[:3] == ["firefox", "--profile", str(prof)]
+    ff = apps.own_instance(["firefox"], one)
+    prof = one / "firefox"
+    assert ff == ["firefox", "--profile", str(prof)]
     assert (prof / "cookies.sqlite").exists() and (prof / "logins.json").exists()
-    assert not (prof / "sessionstore.jsonlz4").exists() and not (prof / "sessionstore-backups").exists()
+    assert not apps.firefox_has_session(prof)                 # your tabs stay yours
     assert (prof / "storage" / "default" / "moz-extension+++x" / "data").exists()
     assert not (prof / "storage" / "default" / "https+++site.example").exists()
-    assert 'browser.startup.page", 1' in (prof / "user.js").read_text()
-    # kitty is its own process anyway
-    assert launch[1]["cmd"][0] == "kitty"
-
-
-def test_cockpit_firefox_cold_start_takes_every_url_at_once(env):
-    make_repo(env["projects"], "alpha")
-    cockpit.add("alpha", env["cfg"])
-    cockpit.set_urls("alpha", ["https://a.example", "https://b.example"], env["cfg"])
-    prof = str(Path(env["cfg"]["data_dir"]) / "firefox")
-    cold = cockpit.spec("alpha", env["cfg"])["launch"][2]
-    # not running: one command (a chain would wait for Firefox to quit)
-    assert cold["cmd"] == ["firefox", "--profile", prof, "https://a.example", "https://b.example"]
-    assert "&&" not in cold["shell"]
-    # running (its lock names a live process): window, then the tab chained
-    os.symlink(f"127.0.0.1:+{os.getpid()}", Path(prof) / "lock")
-    warm = cockpit.spec("alpha", env["cfg"])["launch"][2]
-    assert warm["cmd"] == ["firefox", "--profile", prof, "--new-window", "https://a.example"]
-    assert warm["shell"].endswith(f"firefox --profile {prof} --new-tab https://b.example")
+    assert 'browser.startup.page", 3' in (prof / "user.js").read_text()
+    assert apps.own_instance(["kitty"], one) == ["kitty"]     # its own process anyway
 
 
 def test_spec_shell_form_is_quoted(env):

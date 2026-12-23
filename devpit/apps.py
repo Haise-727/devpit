@@ -1,31 +1,26 @@
-"""Firefox and VS Code of their own for cockpits.
+"""A repo's own copies of Firefox and VS Code.
 
-A cockpit's windows stay open while you work elsewhere (the window manager
-parks them). If they were windows of your everyday Firefox and VS Code, they
-would keep those apps running after you close your own windows. Your own
-windows would then count as closed rather than saved: opening the app again
-gives a blank window, and after a reboot only the cockpit's windows come back.
+Each repo in repo mode gets a Firefox profile and a VS Code data folder of its
+own, under <data dir>/repos/<key>/. That makes them separate programs: their
+windows can be told apart, closing a repo cannot touch another one, and your
+everyday Firefox and VS Code are left alone.
 
-So cockpits run their own copies: Firefox with a profile of its own and VS
-Code with a data folder of its own, both under the data dir. Each is set up
-once, from yours, so you stay signed in:
+Both are set up once, from yours, so you stay signed in:
 
   Firefox   a copy of your profile without its session, caches and site
             storage (cookies, logins, bookmarks and extensions come along).
-            It then lives its own life; changes do not flow either way.
+            It then keeps its own tabs; changes do not flow either way.
   VS Code   your settings, keybindings and snippets are linked, so they stay
             shared; sign-ins and extension state are copied once. Extensions
             are shared anyway (~/.vscode/extensions).
 
-Set "own_instances": false in the config to launch them as before.
+Set "own_instances": false in the config to use your everyday apps instead.
 """
 from __future__ import annotations
 import configparser
 import os
 import shutil
 from pathlib import Path
-
-from . import config as cfg_mod
 
 # VS Code builds and the folder under ~/.config each keeps its data in.
 VSCODE_CONFIG = {"code": "Code", "code-oss": "Code - OSS", "codium": "VSCodium",
@@ -43,10 +38,11 @@ FIREFOX_SKIP = {
     # caches that hold the old profile's absolute paths; Firefox rebuilds them
     "addonStartup.json.lz4",
 }
-# Opens the cockpit's pages, not whatever that profile showed last time.
+# The repo's browser brings back its own tabs, like any browser you keep open.
 FIREFOX_USER_JS = (
-    "// devpit cockpit profile: start on the pages the cockpit opens, not the last session.\n"
-    'user_pref("browser.startup.page", 1);\n'
+    "// devpit repo profile: restore this repo's tabs.\n"
+    'user_pref("browser.startup.page", 3);\n'
+    'user_pref("browser.shell.checkDefaultBrowser", false);\n'
 )
 
 
@@ -55,10 +51,6 @@ def enabled(cfg: dict) -> bool:
 
 
 # ------------------------------------------------------------------ Firefox
-def firefox_profile(cfg: dict) -> Path:
-    return cfg_mod.data_dir(cfg) / "firefox"
-
-
 def default_firefox_profile() -> Path | None:
     """The profile your plain `firefox` starts with, or None."""
     for base in (Path.home() / ".mozilla/firefox", Path.home() / ".config/mozilla/firefox"):
@@ -93,21 +85,27 @@ def _firefox_ignore(src_dir: str, names: list[str]) -> set[str]:
     return skip
 
 
-def ensure_firefox(cfg: dict) -> Path:
-    """The cockpit's Firefox profile, copied from yours the first time."""
-    prof = firefox_profile(cfg)
+def ensure_firefox(folder: Path) -> Path:
+    """The repo's Firefox profile in `folder`, copied from yours the first time."""
+    prof = folder / "firefox"
     if not prof.exists():
         src = default_firefox_profile()
-        tmp = prof.with_name(prof.name + ".part")
+        tmp = prof.with_name("firefox.part")
         shutil.rmtree(tmp, ignore_errors=True)
+        folder.mkdir(parents=True, exist_ok=True)
         if src:
             shutil.copytree(src, tmp, ignore=_firefox_ignore, symlinks=True,
                             ignore_dangling_symlinks=True)
         else:
-            tmp.mkdir(parents=True)
+            tmp.mkdir()
         os.replace(tmp, prof)
     (prof / "user.js").write_text(FIREFOX_USER_JS)
     return prof
+
+
+def firefox_has_session(prof: Path) -> bool:
+    """Whether this profile has tabs of its own to bring back."""
+    return (prof / "sessionstore.jsonlz4").exists() or (prof / "sessionstore-backups").is_dir()
 
 
 def firefox_running(prof: Path) -> bool:
@@ -122,14 +120,9 @@ def firefox_running(prof: Path) -> bool:
 
 
 # ------------------------------------------------------------------ VS Code
-def vscode_dir(cfg: dict, binary: str) -> Path:
-    suffix = "" if binary == "code" else "-" + binary
-    return cfg_mod.data_dir(cfg) / f"vscode{suffix}"
-
-
-def ensure_vscode(cfg: dict, binary: str) -> Path:
-    """The cockpit's VS Code data folder: settings linked, sign-ins copied once."""
-    d = vscode_dir(cfg, binary)
+def ensure_vscode(folder: Path, binary: str) -> Path:
+    """The repo's VS Code data folder: settings linked, sign-ins copied once."""
+    d = folder / ("vscode" if binary == "code" else f"vscode-{binary}")
     user = d / "User"
     user.mkdir(parents=True, exist_ok=True)
     mine = Path.home() / ".config" / VSCODE_CONFIG.get(binary, "Code") / "User"
@@ -147,13 +140,13 @@ def ensure_vscode(cfg: dict, binary: str) -> Path:
 
 
 # ------------------------------------------------------------------ commands
-def own_instance(cmd: list[str], cfg: dict) -> list[str]:
-    """The same command, pointed at the cockpit's own copy of the app."""
-    if not cmd or not enabled(cfg):
+def own_instance(cmd: list[str], folder: Path) -> list[str]:
+    """The same command, pointed at the repo's own copy of the app."""
+    if not cmd:
         return cmd
-    app = cmd[0]
+    app = Path(cmd[0]).name
     if app == "firefox" and "--profile" not in cmd and "-P" not in cmd:
-        return [app, "--profile", str(ensure_firefox(cfg))] + cmd[1:]
+        return [cmd[0], "--profile", str(ensure_firefox(folder))] + cmd[1:]
     if app in VSCODE_CONFIG and "--user-data-dir" not in cmd:
-        return [app, "--user-data-dir", str(ensure_vscode(cfg, app))] + cmd[1:]
+        return [cmd[0], "--user-data-dir", str(ensure_vscode(folder, app))] + cmd[1:]
     return cmd
