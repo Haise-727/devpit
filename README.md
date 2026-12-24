@@ -6,10 +6,12 @@ it can run local AI models that every app on the machine can use. It also shows
 where your disk is going, what a dev machine has piled up (containers, images,
 volumes, virtualenvs, listening ports), and keeps notes per project.
 
-Run `devpit` for the terminal interface, or use the commands. Every command can
-print JSON, so a desktop panel can show the same thing.
+Run `devpit` for the terminal interface, `devpit window` for a window, or use the
+commands. Every command can print JSON, so a desktop panel can show the same
+thing.
 
-It runs on plain Python 3.11 with no dependencies.
+It runs on plain Python 3.11 with no dependencies. Only the window needs more:
+PySide6.
 
 ## Install
 
@@ -23,15 +25,19 @@ devpit
 virtualenv never gets in the way. To install it as a package instead:
 `pipx install ./devpit`.
 
+[docs/INSTALL.md](docs/INSTALL.md) walks through each part on another machine,
+with package names per distribution and what differs without Hyprland.
+
 Only `git` is required. The rest is used when it is there, and the Setup screen
 shows what your machine has.
 
 | For | You need |
 |---|---|
 | Repo mode | a systemd user session, plus VS Code, Firefox and kitty for what it opens |
-| Knowing which window belongs to which repo | Hyprland |
+| Knowing which window belongs to which repo, and the session cache | Hyprland |
 | Local models | llama.cpp with a GPU backend (on Arch: `llama-cpp` and `ggml-cuda` or `ggml-vulkan`) |
 | The coding agent and its chats | opencode |
+| The window | PySide6 (on Arch: `pyside6` and `qt6-svg`) |
 | The monitor | `docker` and `ss` |
 
 ## Terminal interface
@@ -40,11 +46,33 @@ shows what your machine has.
 Setup. The keys for each screen are on the bottom line. The first run starts on
 Setup, where you say which folders your repos live in.
 
+## Window
+
+```sh
+window/install.sh         # PySide6, a devpit-window command and an app entry
+devpit window             # open it
+devpit window models      # open on a page
+```
+
+The window is a program of its own, made with Qt. It has a page for your repos,
+and one each for models, chats, the machine (containers, ports, environments),
+disk use and settings. It runs the same commands you would type and shows what
+they answer. Removing or deleting anything is a button you hold down. Running it
+again brings the open window forward.
+
+Typing on the repos page searches. The arrows choose a repo and Enter opens it.
+Ctrl+O opens notes and chats for the chosen repo, Ctrl+T starts the agent there
+and Ctrl+, opens the settings. Under Ashura the window wears the colours of your
+wallpaper. Elsewhere it follows your light or dark setting.
+
 ## Repo mode
 
 ```sh
 devpit open myapp                     # its editor, terminal and browser
 devpit close myapp                    # close all of it
+devpit close myapp --session          # session cache: pause it, free RAM
+devpit close myapp --deep             # deep cache: remember it, close it
+devpit close myapp --forget           # take it out of repo mode
 devpit status                         # what is open and the RAM it uses
 devpit doctor                         # which repo owns each window
 devpit apps myapp code kitty firefox  # choose what opening it starts
@@ -60,7 +88,32 @@ servers, and leaves your own browser and editor alone. `code .` typed in a
 repo's terminal and links clicked there stay in the repo.
 
 A window with unsaved work stops the close and says which one it is. `--force`
-closes it anyway.
+closes it anyway. Without Hyprland devpit cannot ask windows, so there only a
+program running in a terminal stops the close.
+
+### Putting a repo away
+
+| | RAM | Coming back | Running programs |
+| --- | --- | --- | --- |
+| Session cache | part of it stays, compressed | at once | paused, then carry on |
+| Deep cache | none | the apps start again | stopped |
+
+`devpit open` brings a repo back from either.
+
+The **session cache** needs Hyprland. It pauses every process except the ones that own a window,
+and pushes the repo's memory into compressed swap. A paused window owner would
+look hung to the compositor, so those keep running. How much RAM this frees
+depends on how much swap is free: with zram nearly full it frees little.
+
+The **deep cache** writes down which apps were open, how many editor windows,
+and the folder of every terminal, then closes the repo. Opening it starts them
+again. Editors and browsers bring back their own tabs. A program that was
+running in a terminal is named in the list but not started again. While a repo
+is open the list is also saved every minute and before a shutdown from Ashura,
+so after a reboot or a power cut it comes back the same way.
+
+`--forget` closes the repo and deletes what devpit keeps for it, including the
+logins made in its browser. The code is never touched.
 
 This costs memory and disk. An open repo with all three apps uses about 2 GB of
 RAM, and each repo keeps its own copy of your Firefox profile. Setting
@@ -72,14 +125,26 @@ devpit never moves windows. That is the window manager's side:
 of its own for the repo you are working on. `devpit cockpit` manages the list of
 repos it offers (`add`, `list`, `remove`, `urls`).
 
+## Speed
+
+```sh
+devpit speed               # what is set
+devpit speed fast          # answer without thinking first
+devpit speed balanced      # think up to about 2000 tokens first
+devpit speed best          # think as long as needed
+```
+
 ## Local models
 
 ```sh
 devpit model add unsloth/Qwen3.5-9B-GGUF   # download from Hugging Face
 devpit model list
+devpit model use qwen3.5-9b                # which one the agent starts on
 devpit model remove qwen3.5-9b --yes
 devpit server                              # start, stop, unload
+devpit server enable                       # start at login, so any app can count on it
 devpit agent start                         # a coding agent in this repo
+devpit agent start --continue              # carry on the last chat
 devpit agent start --user                  # or in your own space
 devpit chat list                           # this repo's chats
 devpit chat import <id> --from otherapp    # copy a chat here
@@ -183,7 +248,10 @@ repo profiles and caches live in `~/.local/share/devpit`.
 python3 -m pytest
 ```
 
-The tests build throwaway repos in a temporary folder and never touch yours.
+The tests build throwaway repos in a temporary folder and never touch yours. With
+PySide6 installed they also run the window with no screen and press its buttons.
+`qa/window/run.sh` opens the window on made up repos inside a hidden Hyprland, for
+screenshots.
 
 ## Design
 
@@ -192,4 +260,7 @@ behind the repo, disk and notes parts.
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). The window in [window/](window/) is GPL-3.0, see
+[window/LICENSE](window/LICENSE), because its widgets come from
+[Ashura](https://github.com/Haise-727/ashura). It talks to devpit only by running
+its commands.
