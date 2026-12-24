@@ -29,7 +29,7 @@ def menu_entry(add):
         "[Desktop Entry]\nType=Application\nName=devpit\nGenericName=Developer cockpit\n"
         f"Comment=Your repos, local models and agents\nExec=\"{HERE / 'devpit-window'}\"\n"
         f"Icon={HERE / 'assets/devpit.svg'}\nTerminal=false\n"
-        "Categories=Development;\nStartupWMClass=devpit\nKeywords=repo;git;llm;agent;docker;\n")
+        "Categories=Development;\nStartupWMClass=devpit\nKeywords=repo;repos;git;llm;local ai;local models;agent;docker;containers;ports;\n")
 
 
 if sys.argv[1:] in (["--menu-entry"], ["--remove-menu-entry"]):  # for install.sh
