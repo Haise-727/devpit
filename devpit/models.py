@@ -84,18 +84,23 @@ def _open(url: str, headers: dict | None = None):
 
 
 def list_files(repo: str) -> list[dict]:
-    """The .gguf files a Hugging Face repo offers: path, size and sha256."""
+    """The .gguf files a Hugging Face repo offers."""
+    return [f for f in tree(repo) if f["path"].endswith(".gguf")]
+
+
+def tree(repo: str) -> list[dict]:
+    """Every file in a Hugging Face repo: path, size and sha256."""
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
         raise ModelError(f"'{repo}' is not a repo name like owner/model-GGUF")
     try:
         with _open(f"{HUB}/api/models/{repo}/tree/main?recursive=true") as r:
-            tree = json.load(r)
+            entries = json.load(r)
     except urllib.error.HTTPError as e:
         raise ModelError(f"{repo}: the hub answered {e.code} (check the name; some repos need a login)")
     except (urllib.error.URLError, OSError, ValueError) as e:
         raise ModelError(f"could not reach the hub: {e}")
     return [{"path": f["path"], "size": f.get("size", 0), "sha256": (f.get("lfs") or {}).get("oid")}
-            for f in tree if f.get("type") == "file" and f["path"].endswith(".gguf")]
+            for f in entries if f.get("type") == "file"]
 
 
 def choices(files: list[dict]) -> list[dict]:
@@ -187,6 +192,19 @@ def download(url: str, dest: Path, size: int, sha256: str | None, progress=None)
         part.unlink()
         raise ModelError(f"{dest.name} does not match the publisher's checksum; deleted it")
     part.replace(dest)
+
+
+def vision_plan(name: str, repo: str, cfg: dict) -> dict:
+    """The part that lets a model see pictures (mmproj), for one you have."""
+    model = next((m for m in installed(cfg) if m["name"] == name), None)
+    if not model:
+        raise ModelError(f"no model called {name}")
+    parts = [f for f in list_files(repo) if "mmproj" in f["path"].lower()]
+    if not parts:
+        raise ModelError(f"{repo} has no vision part (an mmproj file)")
+    best = min(parts, key=lambda f: f["size"])
+    return {"repo": repo, "name": name, "gb": round(best["size"] / 1e9, 2), "files": [best],
+            "folder": str(Path(model["path"]).parent)}
 
 
 def add(todo: dict, progress=None) -> dict:

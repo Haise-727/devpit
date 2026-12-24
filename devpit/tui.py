@@ -22,12 +22,12 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-from . import ai, cockpit, config as cfg_mod, models, notes, repomode, repos, server
+from . import ai, cache, cockpit, config as cfg_mod, models, notes, repomode, repos, server
 from .identity import remote_of, repo_id
 
 TABS = ("Repos", "Models", "Chats", "Setup")
 KEYS = {
-    "Repos": "enter open   x close   a agent   c chats   m repo mode   n note   r rescan   q quit",
+    "Repos": "enter open  x close  s session  d deep  f forget  a agent  c chats  m mode  n note  q quit",
     "Models": "a add   enter use for agent   u unload   s server   d delete   q quit",
     "Chats": "enter resume   n new   i import   e export   u your own   q quit",
     "Setup": "enter change   r check again   tab next   q quit",
@@ -127,6 +127,7 @@ def merge_repos(scanned: list[dict], entries: list[dict], live: list[dict]) -> l
     for r in rows:
         now = state.get(r["entry"]["id"]) if r["entry"] else None
         r["open"] = bool(now and now["open"])
+        r["state"] = (now or {}).get("state", "open" if r["open"] else "closed")
         for key in ("ram_mb", "windows", "processes"):
             r[key] = now[key] if now else 0
     names = Counter(r["name"] for r in rows)
@@ -154,9 +155,13 @@ def repo_detail(r: dict, noted: list[str]) -> list[tuple[str, str]]:
         lines.append(("Not in repo mode yet. Enter adds it and opens it.", "dim"))
     else:
         lines.append((f"opens    {', '.join(Path(i['cmd'][0]).name for i in r['entry']['launch'])}", ""))
-        if r["open"]:
+        if r.get("state") == "session":
+            lines.append((f"session cache, {size_text(r['ram_mb'])} still in RAM. Enter wakes it.", "ok"))
+        elif r["open"]:
             lines.append((f"open     {plural(r['windows'], 'window')}, "
                           f"{plural(r['processes'], 'process', 'processes')}, {size_text(r['ram_mb'])}", "ok"))
+        elif r.get("state") == "deep":
+            lines.append(("deep cache: on disk. Enter brings it back.", ""))
         else:
             lines.append(("closed", "dim"))
     if noted:
@@ -164,7 +169,7 @@ def repo_detail(r: dict, noted: list[str]) -> list[tuple[str, str]]:
     return lines
 
 
-def setup_checks() -> list[dict]:
+def setup_checks(cfg: dict) -> list[dict]:
     """What devpit needs from the machine, and what only repo mode uses."""
     def has(*names):
         return next((n for n in names if shutil.which(n)), None)
@@ -290,7 +295,8 @@ class App:
         self.job("live", work, done)
 
     def recheck(self) -> None:
-        self.job("checks", setup_checks, lambda rows: setattr(self, "checks", rows))
+        cfg = self.cfg
+        self.job("checks", lambda: setup_checks(cfg), lambda rows: setattr(self, "checks", rows))
 
     # ---- what is on screen
     def repos(self) -> list[dict]:
@@ -305,7 +311,8 @@ class App:
         tab = TABS[self.tab]
         if tab == "Repos":
             return [(("● " if r["open"] else "○ " if r["entry"] else "  ") + r["label"],
-                     size_text(r["ram_mb"]) if r["open"] else "",
+                     "rest " + size_text(r["ram_mb"]) if r.get("state") == "session"
+                     else size_text(r["ram_mb"]) if r["open"] else "disk" if r.get("state") == "deep" else "",
                      "bad" if r.get("error") else "ok" if r["open"] else "") for r in self.repos()]
         if tab == "Models":
             loaded = (self.srv or {}).get("loaded", [])
@@ -368,7 +375,7 @@ class App:
         if m:
             lines += [(m["name"], "title"), (short(m["path"]), "dim"), (f"size     {m['gb']} GB", "")]
             if m["mmproj"]:
-                lines.append(("images   yes", ""))
+                lines.append(("sees pictures", ""))
         else:
             lines += [("No models yet.", ""), ("a adds one from Hugging Face.", "dim")]
         srv = self.srv
@@ -486,16 +493,21 @@ class App:
             elif not item:
                 return
             elif enter:
-                if item["open"]:
+                if item["open"] and item.get("state") != "session":
                     self.say(f"{item['label']} is already open")
                 else:
                     def opened(result):
-                        self.say(f"started {', '.join(result['started'])}", "ok")
+                        self.say(f"started {', '.join(result['started'])}" if result["started"]
+                                 else f"{item['label']} is awake again", "ok")
                         self.refresh()
                     self.job("open", lambda: repomode.open_repo(item["path"], cfg), opened,
                              f"opening {item['label']}…")
             elif key == "x":
                 self.close(item, force=False)
+            elif key in ("s", "d"):
+                self.put_away(item, deep=key == "d")
+            elif key == "f":
+                self.forget(item)
             elif key == "a":
                 self.handover = self.agent_command(item["path"])
             elif key == "c":
@@ -602,6 +614,41 @@ class App:
 
         self.job("close", lambda: repomode.close_repo(item["entry"]["id"], cfg, force=force), done,
                  f"closing {item['label']}…")
+
+    def put_away(self, item: dict, deep: bool) -> None:
+        """The session cache (kept in compressed RAM) or the deep cache (disk)."""
+        if not item["entry"] or not item["open"]:
+            self.say(f"{item['label']} is not open")
+            return
+        cfg, ref = self.cfg, item["entry"]["id"]
+
+        def done(result):
+            self.refresh()
+            if not deep:
+                freed = result["ram_before_mb"] - result["ram_mb"]
+                self.say(f"{item['label']} is in the session cache, {size_text(max(0, freed))} freed", "ok")
+            elif result["closed"]:
+                self.say(f"{item['label']} is in the deep cache", "ok")
+            else:
+                self.say(f"still open: {'; '.join(result['left'][:2])}", "warn")
+
+        work = (lambda: cache.deep(ref, cfg)) if deep else (lambda: cache.rest(ref, cfg))
+        self.job("close", work, done, f"putting {item['label']} away…")
+
+    def forget(self, item: dict) -> None:
+        if not item["entry"]:
+            self.say(f"{item['label']} is not in repo mode")
+            return
+        cfg, ref = self.cfg, item["entry"]["id"]
+
+        def done(result):
+            self.refresh()
+            self.say(f"{item['label']} removed. Its code is untouched." if result["closed"]
+                     else f"still open: {'; '.join(result['left'][:2])}", "ok" if result["closed"] else "warn")
+
+        self.modal = Confirm(f"Remove {item['label']} from repo mode and delete devpit's copies, "
+                             "including logins made in its browser? The code is not touched.",
+                             lambda: self.job("close", lambda: cache.forget(ref, cfg), done, "removing…"))
 
     def pick_source(self) -> None:
         """Import: choose where the chat is, then which one."""
@@ -800,7 +847,7 @@ def _colours() -> dict:
     return styles
 
 
-def _loop(scr, app: App, first_run: bool) -> None:
+def _loop(scr, app: App, first_run: bool, screen: str | None = None) -> None:
     try:
         curses.curs_set(0)
     except curses.error:
@@ -813,6 +860,8 @@ def _loop(scr, app: App, first_run: bool) -> None:
     if first_run:
         app.show("Setup")
         app.say("Welcome. Check the list, set your folders, then press 1 for your repos.")
+    elif screen:
+        app.show(screen.capitalize())
     due = 0.0
     while not app.quit:
         app.collect()
@@ -849,14 +898,14 @@ def _hand_over(scr, app: App) -> None:
     app.rescan()
 
 
-def main() -> int:
+def main(screen: str | None = None) -> int:
     locale.setlocale(locale.LC_ALL, "")
     cfg = cfg_mod.load()
     seen = cfg_mod.data_dir(cfg) / "ui-seen"
     first_run = not cfg_mod.CONFIG_PATH.exists() and not seen.exists()
     app = App(cfg)
     try:
-        curses.wrapper(_loop, app, first_run)
+        curses.wrapper(_loop, app, first_run, screen)
     except KeyboardInterrupt:
         pass
     seen.touch()

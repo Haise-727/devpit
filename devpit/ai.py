@@ -85,6 +85,15 @@ def sync_config(cfg: dict, model: str | None = None) -> dict:
     return {"changed": changed, "path": str(path), "model": data.get("model")}
 
 
+def current_model() -> str | None:
+    """The installed model the agent starts on, if it is one of devpit's."""
+    try:
+        chosen = str(json.loads(config_path().read_text()).get("model", ""))
+    except (OSError, ValueError, AttributeError):
+        return None
+    return chosen[len(PROVIDER) + 1:] if chosen.startswith(PROVIDER + "/") else None
+
+
 def models_changed(cfg: dict) -> None:
     """After a model is added or removed, tell the server and the agent."""
     if server.running():

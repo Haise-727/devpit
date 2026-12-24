@@ -116,3 +116,30 @@ def test_do_with_yes_and_json_prints_only_json(monkeypatch, capsys):
     monkeypatch.setattr(actions, "execute", lambda plan, cfg: {"ok": True, "message": "done"})
     assert cli.main(["do", "port.kill", "1", "--yes", "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == {"ok": True, "message": "done"}
+
+
+def test_the_login_unit_has_the_same_limits_and_safe_quoting(tmp_path):
+    cfg = cfg_for(tmp_path, data_dir=str(tmp_path / "data 100% $x"))
+    text = server.unit_text(cfg)
+    assert "MemoryMax=" in text and "OOMScoreAdjust=900" in text
+    assert 'data 100%% $$x/llm-models.ini"' in text
+    assert "WantedBy=default.target" in text
+
+
+def test_enable_writes_a_unit_and_disable_removes_it(tmp_path, monkeypatch):
+    cfg = cfg_for(tmp_path)
+    add_model(cfg, "tiny")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setattr(server.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(server, "running", lambda: False)
+    calls = []
+
+    def fake(*args):
+        calls.append(args)
+        return server.subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(server, "_systemctl", fake)
+    server.enable(cfg)
+    assert server.unit_file().is_file() and ("enable", "--now", server.UNIT) in calls
+    assert server.disable()["was"] and not server.unit_file().exists()
+    assert not server.disable()["was"]

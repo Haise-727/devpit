@@ -11,6 +11,8 @@ from pathlib import Path
 CONFIG_PATH = Path(os.environ.get("DEVPIT_CONFIG",
                                   Path.home() / ".config/devpit/config.json"))
 
+LEVELS = ("fast", "balanced", "best")
+
 DEFAULTS = {
     # Globs searched for repositories. A directory counts if it contains .git.
     # Common places for code; two levels under ~/Coding, so ~/Coding/Projects/x
@@ -24,6 +26,8 @@ DEFAULTS = {
     "model_store": "~/.local/share/devpit/models",
     "llm_port": 9931,           # llama.cpp's own default, so other apps find it
     "llm_context": 32768,       # tokens a chat can hold
+    # How long a local model may think before it answers: "fast", "balanced" or "best".
+    "speed": "balanced",
     # Thresholds for the flags in repos.py. Days.
     "stale_unpushed_days": 3,
     "stale_dirty_days": 7,

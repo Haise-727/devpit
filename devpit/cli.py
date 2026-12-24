@@ -7,10 +7,13 @@ SSH, and drivable by an agent.
 from __future__ import annotations
 import argparse
 import json
+import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
+from . import cache as cache_mod
 from . import config as cfg_mod
 from . import cockpit as cockpit_mod
 from . import notes as notes_mod
@@ -181,8 +184,7 @@ def cmd_do(args) -> int:
     try:
         plan = actions_mod.plan_for(args.action, args.target or "", cfg)
     except actions_mod.ActionError as e:
-        print(paint(f"  {e}", "red"), file=sys.stderr)
-        return 1
+        return _fail(args, str(e))
 
     if args.json:
         # JSON output is only JSON: the preview without --yes, else the result.
@@ -336,28 +338,50 @@ def _progress(name: str, have: int, size: int) -> None:
         print(f"\r  {name}  {have / 1e9:5.1f} of {size / 1e9:.1f} GB", end="", file=sys.stderr, flush=True)
 
 
+def _progress_lines(name: str, have: int, size: int) -> None:
+    """A line for each percent, for a program that shows the download."""
+    step = int(have * 100 / size) if size else 0
+    if step != _progress_lines.last:
+        _progress_lines.last = step
+        print(f"progress {step} {name}", flush=True)
+
+
+_progress_lines.last = -1
+
+
 def cmd_model(args) -> int:
     cfg = cfg_mod.load()
     try:
         if args.action == "list":
             data = {"models": models_mod.installed(cfg), "store": str(models_mod.llm_dir(cfg)),
-                    "budget_gb": models_mod.budget_gb()}
+                    "budget_gb": models_mod.budget_gb(), "default": ai_mod.current_model()}
             if args.json:
                 print(json.dumps(data, indent=2))
                 return 0
             for m in data["models"]:
-                print(f"  {paint(m['name'], 'bold'):<40} {m['gb']:>5} GB{'  images' if m['mmproj'] else ''}")
+                print(f"  {paint(m['name'], 'bold'):<40} {m['gb']:>5} GB{'  images' if m['mmproj'] else ''}"
+                      f"{'  (agent default)' if m['name'] == data['default'] else ''}")
             if not data["models"]:
                 print(paint("  none yet - devpit model add <owner/model-GGUF>", "dim"))
             print(paint(f"\n  {data['store']}  (this machine runs files up to about {data['budget_gb']} GB)", "dim"))
             return 0
         if not args.target:
-            return _fail(args, "name a model" if args.action == "remove" else "name a repo: owner/model-GGUF")
-        if args.action == "add":
-            todo = models_mod.plan(args.target, cfg, args.quant, args.name)
+            return _fail(args, "name a repo: owner/model-GGUF" if args.action == "add" else "name a model")
+        if args.action == "use":
+            done = ai_mod.sync_config(cfg, args.target)
+            print(json.dumps(done) if args.json else paint(f"  the agent now starts on {args.target}", "green"))
+            return 0
+        if args.action in ("add", "vision"):
+            if args.action == "vision":
+                if not args.source:
+                    return _fail(args, "devpit model vision <model> <owner/repo with an mmproj file>")
+                todo = models_mod.vision_plan(args.target, args.source, cfg)
+            else:
+                todo = models_mod.plan(args.target, cfg, args.quant, args.name)
             if not args.json:
                 print(f"  {paint(todo['name'], 'bold')}  {todo['gb']} GB into {todo['folder']}")
-            done = models_mod.add(todo, None if args.json else _progress)
+            report = _progress_lines if args.progress else None if args.json else _progress
+            done = models_mod.add(todo, report)
             ai_mod.models_changed(cfg)
             print(json.dumps(done) if args.json else paint(f"\n  ready: {done['name']}", "green"))
             return 0
@@ -377,6 +401,30 @@ def cmd_model(args) -> int:
         return _fail(args, str(e))
 
 
+SPEEDS = {"fast": "answers without thinking first",
+          "balanced": "thinks up to about 2000 tokens",
+          "best": "thinks as long as it likes"}
+
+
+def cmd_speed(args) -> int:
+    cfg = cfg_mod.load()
+    if args.level:
+        try:
+            cfg_mod.save({"speed": args.level})
+            cfg = cfg_mod.load()
+            if server_mod.running():
+                server_mod.start(cfg)            # restarts when its settings changed
+        except (ValueError, OSError, server_mod.ServerError) as e:
+            return _fail(args, str(e))
+    if args.json:
+        print(json.dumps({"speed": cfg["speed"], "levels": SPEEDS}))
+        return 0
+    for name, what in SPEEDS.items():
+        mark = paint("●", "green") if name == cfg["speed"] else " "
+        print(f"  {mark} {paint(name, 'bold' if name == cfg['speed'] else 'dim'):<20} {what}")
+    return 0
+
+
 def cmd_server(args) -> int:
     cfg = cfg_mod.load()
     try:
@@ -386,6 +434,10 @@ def cmd_server(args) -> int:
             server_mod.stop()
         elif args.action == "unload":
             server_mod.unload(cfg)
+        elif args.action == "enable":
+            server_mod.enable(cfg)
+        elif args.action == "disable":
+            server_mod.disable()
     except server_mod.ServerError as e:
         return _fail(args, str(e))
     data = server_mod.status(cfg)
@@ -393,7 +445,8 @@ def cmd_server(args) -> int:
         print(json.dumps(data, indent=2))
         return 0
     state = paint("running", "green") if data["running"] else paint("stopped", "dim")
-    print(f"  server   {state}  {data['url'] if data['running'] else ''}")
+    print(f"  server   {state}  {data['url'] if data['running'] else ''}"
+          f"{paint('  (starts at login)', 'dim') if data['at_login'] else ''}")
     if data["running"]:
         print(f"  loaded   {', '.join(data['loaded']) or 'nothing'}  ({data['memory_gb']} GB)")
     gpu = data["gpu"]
@@ -403,9 +456,19 @@ def cmd_server(args) -> int:
     return 0
 
 
+WINDOW = Path(__file__).resolve().parent.parent / "window" / "devpit-window"
+
+
+def cmd_window(args) -> int:
+    if not WINDOW.is_file():
+        return _fail(args, "the window is not part of this install; run devpit from a clone to have it")
+    words = ["--menu-entry"] if args.install else [args.page] if args.page else []
+    os.execv(sys.executable, [sys.executable, str(WINDOW), *words])
+
+
 def cmd_ui(args) -> int:
     from . import tui                      # curses is only needed here
-    return tui.main()
+    return tui.main(getattr(args, "screen", None))
 
 
 def cmd_run(args) -> int:
@@ -425,6 +488,8 @@ def cmd_open(args) -> int:
         return _fail(args, str(e))
     if args.json:
         print(json.dumps(data))
+    elif data.get("resumed"):
+        print(f"  {paint(data['repo'], 'bold')}  back from the session cache")
     elif data["already_open"]:
         print(f"  {data['repo']} is already open")
     else:
@@ -435,21 +500,79 @@ def cmd_open(args) -> int:
 def cmd_close(args) -> int:
     cfg = cfg_mod.load()
     try:
-        data = repo_mod.close_repo(args.repo, cfg, force=args.force)
+        repo = repo_mod.entry(args.repo, cfg)
+        if args.session:
+            data = cache_mod.rest(repo["id"], cfg)
+        elif args.deep:
+            data = cache_mod.deep(repo["id"], cfg, force=args.force)
+        elif args.forget:
+            if not args.yes and not _agree(args, f"delete what devpit keeps for {repo['name']}, "
+                                                 "including the logins made in its browser? "
+                                                 "The code is not touched."):
+                return 1
+            data = cache_mod.forget(repo["id"], cfg, force=args.force)
+        else:
+            data = repo_mod.close_repo(repo["id"], cfg, force=args.force)
+            if data["closed"] is True:
+                cache_mod.drop(repo_mod.key_of(repo["id"]), cfg)
     except (cockpit_mod.CockpitError, OSError) as e:
         return _fail(args, str(e))
     if args.json:
         print(json.dumps(data))
+    elif data.get("cache") == "session":
+        print(f"  {paint(data['repo'], 'bold')}  in the session cache: "
+              f"{_mb(data['ram_before_mb'])} of RAM before, {_mb(data['ram_mb'])} now")
+        if data["swap_free_mb"] < 500:
+            print(paint("  compressed swap is nearly full, so little could be moved", "yellow"))
     elif data["closed"] == "handed off":
         print(f"  closing {data['repo']}")
     elif data["closed"]:
-        print(paint(f"  closed {data['repo']}", "green"))
+        how = {"deep": "in the deep cache (disk only)", "forget": "removed"}.get(data.get("cache"), "closed")
+        print(paint(f"  {data['repo']}  {how}", "green"))
+        for item in data.get("kept", []):
+            if item.get("running"):
+                print(paint(f"  a terminal was running: {item['running']}", "dim"))
     else:
         print(paint(f"  {data['repo']} is still open: {'; '.join(data['left'][:4])}", "yellow"))
         if data.get("running"):
             print(f"  still running there: {', '.join(data['running'][:8])}")
-        print(paint("  answer the window, or re-run with --force", "dim"))
-    return 0 if data["closed"] else 1
+        print(paint("  finish there, or re-run with --force", "dim"))
+    return 0 if data.get("cache") == "session" or data["closed"] else 1
+
+
+def _agree(args, question: str) -> bool:
+    if args.json or not sys.stdin.isatty():
+        _fail(args, "add --yes to confirm")
+        return False
+    return input(f"  {question} [y/N] ").strip().lower() in ("y", "yes")
+
+
+def cmd_resume(args) -> int:
+    cfg = cfg_mod.load()
+    try:
+        data = cache_mod.resume(args.repo, cfg, show=args.show)
+    except (cockpit_mod.CockpitError, OSError) as e:
+        return _fail(args, str(e))
+    if args.json:
+        print(json.dumps(data))
+    else:
+        print(f"  {data['repo']}  " + ("awake" if data["resumed"] else "was not resting"))
+    return 0
+
+
+def cmd_save(args) -> int:
+    cfg = cfg_mod.load()
+    try:
+        data = cache_mod.save_open(cfg, auto=args.auto)
+    except (cockpit_mod.CockpitError, OSError) as e:
+        return _fail(args, str(e))
+    if args.auto and not data["open"]:
+        cache_mod.autosave_stop(cfg)
+    if args.json:
+        print(json.dumps(data))
+    else:
+        print(f"  saved: {', '.join(data['saved']) or 'nothing is open'}")
+    return 0
 
 
 def cmd_status(args) -> int:
@@ -463,13 +586,41 @@ def cmd_status(args) -> int:
         print(json.dumps(data, indent=2))
         return 0
     for r in data["repos"]:
-        state = paint(f"open  {r['windows']} windows  {_mb(r['ram_mb'])}", "green") if r["open"] else paint("closed", "dim")
+        state = (paint(f"session cache  {_mb(r['ram_mb'])}", "cyan") if r["state"] == "session"
+                 else paint(f"open  {r['windows']} windows  {_mb(r['ram_mb'])}", "green") if r["open"]
+                 else paint("deep cache", "cyan") if r["state"] == "deep" else paint("closed", "dim"))
         print(f"  {paint(r['name'], 'bold'):<28} {state}")
     if not data["repos"]:
         print(paint("  no repos in repo mode yet - devpit open <repo>", "dim"))
     srv = data["server"]
     print(f"\n  models    {', '.join(srv['loaded']) or ('server idle' if srv['running'] else 'server off')}")
     print(f"  RAM free  {srv['ram_free_gb']} GB")
+    return 0
+
+
+def cmd_overview(args) -> int:
+    """One row per repo with its git state and what is open: what the window shows."""
+    cfg = cfg_mod.load()
+    from .tui import merge_repos
+    try:
+        live = repo_mod.status(cfg)
+        rows = merge_repos(repos_mod.scan(cfg)["repos"], cockpit_mod.listing(cfg)["cockpits"], live["repos"])
+    except cockpit_mod.CockpitError as e:
+        return _fail(args, str(e))
+    print(json.dumps({"rows": rows, "session_cache": live.get("session_cache", True)}))
+    return 0
+
+
+def cmd_check(args) -> int:
+    """What devpit needs from this machine, and what it found."""
+    from .tui import setup_checks
+    rows = setup_checks(cfg_mod.load())
+    if args.json:
+        print(json.dumps({"checks": rows}))
+        return 0
+    for r in rows:
+        mark = paint("ok ", "green") if r["found"] else paint("-- ", "red" if r["needed"] else "dim")
+        print(f"  {mark}{paint(r['name'], 'bold'):<28} {r['found'] or r['fix']}")
     return 0
 
 
@@ -557,9 +708,17 @@ def cmd_agent(args) -> int:
         try:
             if args.user:
                 folder = Path.home()
+            elif args.names:
+                folder = cockpit_mod.resolve_repo(args.names[0], cfg)
             else:
-                folder = cockpit_mod.resolve_repo(args.names[0] if args.names else None, cfg)
-            ai_mod.start(folder, cfg, args.model, ["--session", args.session] if args.session else None)
+                try:
+                    folder = cockpit_mod.resolve_repo(None, cfg)
+                except cockpit_mod.CockpitError:
+                    folder = Path.home()           # outside any repo: your own space
+            extra = ["--session", args.session] if args.session else []
+            extra += ["--continue"] if args.resume else []
+            extra += ["--prompt", args.prompt] if args.prompt else []
+            ai_mod.start(folder, cfg, args.model, extra)
         except (ai_mod.AgentError, server_mod.ServerError, cockpit_mod.CockpitError) as e:
             return _fail(args, str(e))
     if args.action == "hook":
@@ -611,12 +770,13 @@ def cmd_agent(args) -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
+def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="devpit",
                                  description="a developer cockpit for your repos and clutter")
     sub = ap.add_subparsers(dest="cmd")
 
     p = sub.add_parser("ui", help="the terminal interface (also what plain `devpit` opens)")
+    p.add_argument("screen", nargs="?", choices=["repos", "models", "chats", "setup"], help="start on this one")
     p.set_defaults(func=cmd_ui)
 
     p = sub.add_parser("repos", help="every repo, with git state")
@@ -666,9 +826,25 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("close", help="repo mode: close everything a repo started")
     p.add_argument("repo")
+    how = p.add_mutually_exclusive_group()
+    how.add_argument("--session", action="store_true", help="session cache: pause it and free its RAM")
+    how.add_argument("--deep", action="store_true", help="deep cache: remember what is open, then close")
+    how.add_argument("--forget", action="store_true", help="remove it from repo mode and delete devpit's copies")
     p.add_argument("--force", action="store_true", help="close even with unsaved work")
+    p.add_argument("--yes", action="store_true", help="with --forget: do not ask")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_close)
+
+    p = sub.add_parser("resume", help="wake a repo from the session cache")
+    p.add_argument("repo")
+    p.add_argument("--show", action="store_true", help="bring its windows back too")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_resume)
+
+    p = sub.add_parser("save", help="write down what is open, before a shutdown")
+    p.add_argument("--auto", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_save)
 
     p = sub.add_parser("status", help="what is open, and the RAM it uses")
     p.add_argument("--json", action="store_true")
@@ -684,24 +860,44 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_doctor)
 
+    p = sub.add_parser("overview", help="every repo, its git state and what is open, in one answer")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_overview)
+
+    p = sub.add_parser("check", help="what devpit needs from this machine")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_check)
+
     p = sub.add_parser("run", help="run one program as part of a repo")
     p.add_argument("repo")
     p.add_argument("command", nargs=argparse.REMAINDER)
     p.set_defaults(func=cmd_run)
 
     p = sub.add_parser("model", help="local models, shared by every app")
-    p.add_argument("action", nargs="?", default="list", choices=["list", "add", "remove"])
-    p.add_argument("target", nargs="?", help="add: owner/model-GGUF on Hugging Face; remove: a name")
+    p.add_argument("action", nargs="?", default="list", choices=["list", "add", "remove", "use", "vision"])
+    p.add_argument("target", nargs="?", help="add: owner/model-GGUF on Hugging Face; otherwise a model's name")
+    p.add_argument("source", nargs="?", help="vision: the repo holding the mmproj file")
     p.add_argument("--quant", help="for add: this exact size, such as Q4_K_M")
     p.add_argument("--name", help="for add: what to call it")
     p.add_argument("--yes", action="store_true", help="for remove: really delete")
+    p.add_argument("--progress", action="store_true", help="for add: print a line for each percent")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_model)
 
     p = sub.add_parser("server", help="the model server every app can use")
-    p.add_argument("action", nargs="?", default="status", choices=["status", "start", "stop", "unload"])
+    p.add_argument("action", nargs="?", default="status", choices=["status", "start", "stop", "unload", "enable", "disable"])
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_server)
+
+    p = sub.add_parser("window", help="everything here, in a window")
+    p.add_argument("page", nargs="?", choices=["repos", "models", "chats", "machine", "disk", "settings"])
+    p.add_argument("--install", action="store_true", help="add it to your app launcher")
+    p.set_defaults(func=cmd_window)
+
+    p = sub.add_parser("speed", help="how long local models think: fast, balanced or best")
+    p.add_argument("level", nargs="?", choices=cfg_mod.LEVELS)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_speed)
 
     p = sub.add_parser("chat", help="agent chats: per repo, copied only when you ask")
     p.add_argument("action", nargs="?", default="list", choices=["list", "export", "import"])
@@ -719,11 +915,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("names", nargs="*", help="for `start`: a repo; for `list`: only these commands")
     p.add_argument("--model", help="for `start`: which installed model")
     p.add_argument("--session", help="for `start`: continue this chat (devpit chat list)")
+    p.add_argument("--continue", dest="resume", action="store_true", help="for `start`: continue the last chat")
+    p.add_argument("--prompt", help="for `start`: ask this straight away")
     p.add_argument("--user", action="store_true", help="for `start`: your own space, outside any repo")
     p.add_argument("--remove", action="store_true", help="for `setup`: take the hooks out")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_agent)
+    return ap
 
+
+def main(argv: list[str] | None = None) -> int:
+    ap = parser()
     args = ap.parse_args(argv)
     if args.cmd is None:
         if not (sys.stdin.isatty() and sys.stdout.isatty()):

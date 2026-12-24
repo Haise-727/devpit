@@ -27,6 +27,7 @@ import time
 from pathlib import Path
 
 from . import apps
+from . import cache
 from . import cockpit
 from . import config as cfg_mod
 
@@ -39,6 +40,9 @@ STARTER_VARS = {"ELECTRON_RUN_AS_NODE", "ELECTRON_NO_ATTACH_CONSOLE", "CLAUDECOD
 SHARED = {"systemd", "Hyprland", "qs", "dbus-daemon", "dbus-broker", "pipewire", "wireplumber",
           "gpg-agent", "ssh-agent", "dirmngr", "keyboxd", "scdaemon", "gnome-keyring-d",
           "tmux: server", "dockerd", "podman"}
+# Browsers and editors leave these behind after their windows are gone. They
+# belong to the repo, but on their own they do not make it open.
+HELPERS = {"chrome_crashpad", "crashhelper", "dconf", "dconf worker"}
 
 
 def key_of(cockpit_id: str) -> str:
@@ -106,11 +110,16 @@ def processes(cfg: dict) -> dict[str, list[int]]:
     return found
 
 
+def is_open(pids: list[int]) -> bool:
+    return any(_read(p, "comm").strip() not in HELPERS for p in pids)
+
+
 def running_programs(key: str, cfg: dict) -> list[str]:
     """What a repo's terminals are running: what a forced close would cut off."""
     quiet = {"kitty", "bash", "sh", "zsh", "fish", "code", "firefox", "chrome_crashpad",
              "crashhelper", "forkserver", "Web Content", "Isolated Web Co", "WebExtensions",
-             "Privileged Cont", "RDD Process", "Utility Process", "glycin-svg", "bwrap"}
+             "Privileged Cont", "RDD Process", "Utility Process", "glycin-svg", "bwrap",
+             "kitten", "dconf", "dconf worker", "gmain", "gdbus"}
     names = []
     for pid in processes(cfg).get(key, []):
         comm = _read(pid, "comm").strip()
@@ -138,6 +147,22 @@ def windows() -> list[dict]:
         return json.loads(r.stdout)
     except (OSError, subprocess.SubprocessError, ValueError):
         return []
+
+
+def on_hyprland() -> bool:
+    return bool(shutil.which("hyprctl") and os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"))
+
+
+def can_list_windows() -> bool:
+    """Whether the compositor can say which programs hold windows. Without that,
+    none may be paused and a close cannot wait for a window that is asking."""
+    if not shutil.which("hyprctl"):
+        return False
+    try:
+        r = subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True, timeout=10)
+        return isinstance(json.loads(r.stdout), list)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
 
 
 def _close_window(address: str) -> None:
@@ -238,11 +263,25 @@ def run(ref: str, cmd: list[str], cfg: dict) -> None:
     if not cfg.get("own_instances", True):
         os.execvp(cmd[0], cmd)
     wrapped, env = launch_command(repo, cmd, cfg)
+    cache.autosave_start(cfg)
     os.chdir(repo["path"] if Path(repo["path"]).is_dir() else str(Path.home()))
     os.execvpe(wrapped[0], wrapped, env)
 
 
 # ----------------------------------------------------------------- open/close
+def hand_off(args: list[str]) -> None:
+    """Run a devpit command in a unit of its own, outside the repo it closes."""
+    # The new unit starts with a bare environment: hand over what it needs to
+    # find the same config and talk to the same compositor.
+    keep = {k: os.environ[k] for k in ("HOME", "PATH", "DEVPIT_CONFIG", "WAYLAND_DISPLAY",
+                                       "HYPRLAND_INSTANCE_SIGNATURE", "XDG_CONFIG_HOME")
+            if k in os.environ}
+    keep["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent)
+    subprocess.run(["systemd-run", "--user", "--quiet", "--collect",
+                    *[f"--setenv={k}={v}" for k, v in keep.items()],
+                    sys.executable, "-m", "devpit", *args], check=False, timeout=30)
+
+
 def open_repo(ref: str | None, cfg: dict) -> dict:
     """Start a repo's apps (opting it in first if needed)."""
     try:
@@ -252,8 +291,11 @@ def open_repo(ref: str | None, cfg: dict) -> dict:
     if not Path(repo["path"]).is_dir():
         raise cockpit.CockpitError(f"{repo['path']} is gone; remove its cockpit")
     key = key_of(repo["id"])
-    if processes(cfg).get(key):
-        return {"repo": repo["name"], "started": [], "already_open": True}
+    if is_open(processes(cfg).get(key, [])):
+        woke = cache.resume(repo["id"], cfg, show=True)["resumed"]
+        if not woke:
+            cache.show(repo, cfg)          # asked for again: bring its windows forward
+        return {"repo": repo["name"], "started": [], "already_open": True, "resumed": woke}
     started = []
     log = folder(key, cfg)
     log.mkdir(parents=True, exist_ok=True)
@@ -277,18 +319,17 @@ def close_repo(ref: str, cfg: dict, force: bool = False, wait: float = 12) -> di
     # Run from the repo's own terminal, this would cut off its own branch: hand
     # the job to a unit outside the repo.
     if owner(os.getpid(), cfg) == key:
-        # The new unit starts with a bare environment: hand over what it needs
-        # to find the same config and talk to the same compositor.
-        keep = {k: os.environ[k] for k in ("HOME", "PATH", "DEVPIT_CONFIG", "WAYLAND_DISPLAY",
-                                           "HYPRLAND_INSTANCE_SIGNATURE", "XDG_CONFIG_HOME")
-                if k in os.environ}
-        keep["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent)
-        args = ["systemd-run", "--user", "--quiet", "--collect",
-                *[f"--setenv={k}={v}" for k, v in keep.items()],
-                sys.executable, "-m", "devpit", "close", repo["id"]] + (["--force"] if force else [])
-        subprocess.run(args, check=False, timeout=30)
+        hand_off(["close", repo["id"]] + (["--force"] if force else []))
         return {"repo": repo["name"], "closed": "handed off", "left": []}
 
+    # A session cached repo has to run again to close properly.
+    cache.resume(repo["id"], cfg)
+    if not force and not can_list_windows():
+        # No window can speak up about unsaved work here, so look in the terminals.
+        busy = cache.busy_terminals(repo, processes(cfg).get(key, []))
+        if busy:
+            return {"repo": repo["name"], "closed": False, "running": busy,
+                    "left": [f"a terminal is running {b[:60]}" for b in busy]}
     for w in windows_of(key, cfg):
         _close_window(w["address"])
     deadline = time.time() + wait
@@ -330,10 +371,11 @@ def status(cfg: dict) -> dict:
     for c in cockpit.load(cfg)["cockpits"]:
         key = key_of(c["id"])
         pids = procs.get(key, [])
+        opened = is_open(pids)
         rows.append({"id": c["id"], "key": key, "name": c["name"], "path": c["path"],
-                     "open": bool(pids), "processes": len(pids), "windows": wins.get(key, 0),
-                     "ram_mb": ram_mb(pids)})
-    return {"repos": rows}
+                     "open": opened, "processes": len(pids), "windows": wins.get(key, 0),
+                     "ram_mb": ram_mb(pids), "state": cache.state_of(key, opened, cfg)})
+    return {"repos": rows, "session_cache": can_list_windows()}
 
 
 def doctor(cfg: dict) -> dict:

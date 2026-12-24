@@ -188,19 +188,22 @@ def spec(ref: str, cfg: dict | None = None) -> dict:
     data = load(cfg)
     for c in data["cockpits"]:
         if ref in (c["name"], c["id"], c["path"]):
+            from . import cache, repomode        # late: both build on this module
             urls = list(c.get("urls", []))
+            kept = cache.launch_items(c, cfg)    # what was open, after a deep cache
+            usual = [{"app": Path(i["cmd"][0]).name, "cmd": i["cmd"]} for i in c["launch"]]
             launch = []
-            for item in c["launch"]:
+            for item in kept or usual:
                 cmd = list(item["cmd"])
-                app = Path(cmd[0]).name
-                if app == "firefox":
+                if Path(cmd[0]).name == "firefox":
                     # --new-window takes exactly one address, so leave it out
                     cmd = [a for a in cmd if a != "--new-window"] + urls
                 if cfg.get("own_instances", True):
                     cmd = [devpit_command(), "run", c["id"], *cmd]
-                launch.append({"app": app, "cmd": cmd, "shell": shlex.join(cmd)})
+                launch.append(dict(item, cmd=cmd, shell=shlex.join(cmd)))
             return {"id": c["id"], "name": c["name"], "path": c["path"],
-                    "exists": Path(c["path"]).is_dir(), "launch": launch,
+                    "exists": Path(c["path"]).is_dir(), "launch": launch, "restored": bool(kept),
+                    "running": repomode.is_open(repomode.processes(cfg).get(repomode.key_of(c["id"]), [])),
                     "unique_name": name_is_unique(c["name"], cfg)}
     raise CockpitError(f"{ref} has no cockpit")
 
