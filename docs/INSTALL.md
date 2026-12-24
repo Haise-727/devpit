@@ -86,7 +86,8 @@ Outside Hyprland devpit cannot tell which program owns a window. So save your
 work before you close a repo there.
 
 Windows open on your current workspace. To give each repo its own set of
-workspaces you also need the [Ashura](https://github.com/Haise-727/ashura) shell.
+workspaces you also need the Hyprland files kept in [../ashura/](../ashura/),
+loaded into the [Ashura](https://github.com/Haise-727/ashura) shell.
 
 ## 4. Local models
 

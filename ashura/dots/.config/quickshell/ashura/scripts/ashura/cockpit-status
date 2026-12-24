@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Ashura: extra state for the dashboard's Cockpits tab, as JSON on stdout.
+
+For every cockpit devpit knows (`devpit cockpit list --json`):
+  ci      the latest GitHub Actions run on the repo's branch: success, failure,
+          running or none (needs `gh` logged in and a GitHub remote)
+  prs     open pull requests: how many, and the one for this branch if any
+  agents  coding agents running inside the repo and what each is doing
+          (`devpit agent list --json`)
+
+GitHub answers are cached for two minutes in ~/.cache/ashura/cockpit-status.json
+so opening the tab never waits on the network more than once in a while.
+"""
+import json, os, re, subprocess, time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+CACHE = Path.home() / ".cache/ashura/cockpit-status.json"
+GH_TTL = 120
+RANK = ["needs", "working", "idle"]   # the most urgent session names the chip
+
+
+def run(cmd, timeout=6, cwd=None):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd)
+        return r.stdout if r.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def run_devpit(args):
+    return run(["devpit"] + args) or run([str(Path.home() / ".local/bin/devpit")] + args)
+
+
+def devpit_list():
+    out = run_devpit(["cockpit", "list", "--json"])
+    try:
+        return json.loads(out).get("cockpits", [])
+    except ValueError:
+        return []
+
+
+def github_slug(path):
+    url = run(["git", "-C", path, "remote", "get-url", "origin"], timeout=3).strip()
+    m = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?$", url)
+    return m.group(1) if m else None
+
+
+def github_state(path, branch):
+    slug = github_slug(path)
+    if not slug:
+        return {"ci": {"state": "none"}, "prs": {"open": 0, "mine": None}}
+    ci = {"state": "none"}
+    runs = run(["gh", "run", "list", "-R", slug, "-b", branch, "-L", "1", "--json", "status,conclusion,workflowName"])
+    try:
+        r = (json.loads(runs) or [None])[0]
+        if r:
+            state = "running" if r["status"] != "completed" else ("success" if r["conclusion"] == "success" else "failure")
+            ci = {"state": state, "name": r.get("workflowName", "")}
+    except (ValueError, KeyError, IndexError):
+        pass
+    prs = {"open": 0, "mine": None}
+    raw = run(["gh", "pr", "list", "-R", slug, "--json", "number,title,isDraft,headRefName", "-L", "50"])
+    try:
+        lst = json.loads(raw) if raw else []
+        prs["open"] = len(lst)
+        for p in lst:
+            if p["headRefName"] == branch:
+                prs["mine"] = {"number": p["number"], "title": p["title"], "draft": p["isDraft"]}
+    except (ValueError, KeyError):
+        pass
+    return {"ci": ci, "prs": prs}
+
+
+def agents_by_repo(paths):
+    """The agents devpit sees running, by the repo they are in."""
+    out = run_devpit(["agent", "list", "--json"])
+    try:
+        found = json.loads(out)["running"]
+    except (ValueError, KeyError):
+        return {}
+    repos = {}
+    for agent in found:
+        for p in paths:
+            if agent["cwd"] == p or agent["cwd"].startswith(p.rstrip("/") + "/"):
+                seen = repos.setdefault(p, {})
+                name = agent["command"]
+                seen[name] = min(seen.get(name, "idle"), agent["state"], key=RANK.index)
+    return {p: [{"name": n, "state": s} for n, s in seen.items()] for p, seen in repos.items()}
+
+
+def main():
+    cockpits = devpit_list()
+    try:
+        cache = json.loads(CACHE.read_text())
+    except (OSError, ValueError):
+        cache = {}
+    now = time.time()
+    stale = [c for c in cockpits if c.get("exists") and now - cache.get(c["id"], {}).get("at", 0) > GH_TTL]
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        results = list(ex.map(lambda c: github_state(c["path"], (c.get("git") or {}).get("branch", "")), stale))
+    for c, res in zip(stale, results):
+        cache[c["id"]] = dict(res, at=now)
+    CACHE.parent.mkdir(parents=True, exist_ok=True)
+    CACHE.write_text(json.dumps(cache))
+    agents = agents_by_repo([c["path"] for c in cockpits if c.get("exists")])
+    out = {}
+    for c in cockpits:
+        g = cache.get(c["id"], {})
+        out[c["id"]] = {"ci": g.get("ci", {"state": "none"}), "prs": g.get("prs", {"open": 0, "mine": None}),
+                        "agents": agents.get(c["path"], [])}
+    print(json.dumps({"repos": out}))
+
+
+if __name__ == "__main__":
+    main()

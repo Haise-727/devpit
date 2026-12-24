@@ -120,10 +120,10 @@ RAM, and each repo keeps its own copy of your Firefox profile. Setting
 `"own_instances": false` opens your everyday apps instead, and devpit then does
 not track or close them.
 
-devpit never moves windows. That is the window manager's side:
-[Ashura](https://github.com/Haise-727/ashura) does it in Hyprland, with a space
-of its own for the repo you are working on. `devpit cockpit` manages the list of
-repos it offers (`add`, `list`, `remove`, `urls`).
+devpit never moves windows. That is the window manager's side. Ashura used to do
+it in Hyprland, with a space of its own for the repo you are working on. It no
+longer ships that; the files are kept in [ashura/](ashura/). `devpit cockpit`
+manages the list of repos (`add`, `list`, `remove`, `urls`).
 
 ## Speed
 
@@ -262,5 +262,5 @@ behind the repo, disk and notes parts.
 
 MIT, see [LICENSE](LICENSE). The window in [window/](window/) is GPL-3.0, see
 [window/LICENSE](window/LICENSE), because its widgets come from
-[Ashura](https://github.com/Haise-727/ashura). It talks to devpit only by running
-its commands.
+[Ashura](https://github.com/Haise-727/ashura). The files in [ashura/](ashura/) are
+GPL-3.0 too.

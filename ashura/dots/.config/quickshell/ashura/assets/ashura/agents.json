@@ -1,0 +1,14 @@
+{
+  "local": {"label": "Local", "command": "devpit", "open": ["agent", "start"], "ask": ["agent", "start", "--prompt", "{prompt}"], "resume": ["agent", "start", "--continue"]},
+  "claude": {"label": "Claude Code", "command": "claude", "open": [], "ask": ["{prompt}"], "resume": ["--resume"]},
+  "codex": {"label": "Codex", "command": "codex", "open": [], "ask": ["{prompt}"], "resume": ["resume"]},
+  "gemini": {"label": "Gemini CLI", "command": "gemini", "open": [], "ask": ["-i", "{prompt}"], "resume": ["--resume", "latest"]},
+  "opencode": {"label": "OpenCode", "command": "opencode", "open": [], "ask": ["--prompt", "{prompt}"], "resume": ["--continue"]},
+  "aider": {"label": "Aider", "command": "aider", "open": [], "ask": ["--message", "{prompt}"]},
+  "crush": {"label": "Crush", "command": "crush", "open": []},
+  "goose": {"label": "Goose", "command": "goose", "open": ["session"], "ask": ["run", "--interactive", "--text", "{prompt}"]},
+  "cursor": {"label": "Cursor Agent", "command": "cursor-agent", "open": [], "ask": ["{prompt}"], "resume": ["resume"]},
+  "copilot": {"label": "Copilot CLI", "command": "copilot", "open": [], "ask": ["-i", "{prompt}"], "resume": ["--resume"]},
+  "qwen": {"label": "Qwen Code", "command": "qwen", "open": [], "ask": ["-i", "{prompt}"]},
+  "amp": {"label": "Amp", "command": "amp", "open": []}
+}
