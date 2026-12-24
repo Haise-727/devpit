@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""devpit-window: devpit in a window of its own.
+
+  devpit-window [PAGE]      PAGE is repos, models, chats, machine, disk or settings
+
+Run again while it is open, it brings the open window forward.
+"""
+import contextlib
+import os
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+# where install.sh puts PySide6 on a system that has no package for it
+VENV = Path.home() / ".local/share/devpit-window/venv"
+MENU_ENTRY = Path.home() / ".local/share/applications/devpit.desktop"
+
+
+def menu_entry(add):
+    """The window in the app list, like any other program."""
+    if not add:
+        MENU_ENTRY.unlink(missing_ok=True)
+        return
+    MENU_ENTRY.parent.mkdir(parents=True, exist_ok=True)
+    MENU_ENTRY.write_text(
+        "[Desktop Entry]\nType=Application\nName=devpit\nGenericName=Developer cockpit\n"
+        f"Comment=Your repos, local models and agents\nExec=\"{HERE / 'devpit-window'}\"\n"
+        f"Icon={HERE / 'assets/devpit.svg'}\nTerminal=false\n"
+        "Categories=Development;\nStartupWMClass=devpit\nKeywords=repo;git;llm;agent;docker;\n")
+
+
+if sys.argv[1:] in (["--menu-entry"], ["--remove-menu-entry"]):  # for install.sh
+    menu_entry(sys.argv[1] == "--menu-entry")
+    sys.exit()
+if (VENV / "bin/python").exists() and Path(sys.prefix) != VENV:
+    try:
+        import PySide6  # noqa: F401
+    except ImportError:
+        os.execv(VENV / "bin/python", [str(VENV / "bin/python"), __file__, *sys.argv[1:]])
+
+try:
+    from PySide6.QtCore import QTimer, QUrl
+    from PySide6.QtGui import QGuiApplication, QIcon
+    from PySide6.QtNetwork import QLocalServer, QLocalSocket
+    from PySide6.QtQml import QQmlApplicationEngine
+    from PySide6.QtQuickControls2 import QQuickStyle
+except ImportError as error:
+    words = (f"devpit-window needs PySide6 ({error}). Install it with your package manager, "
+             "or: python3 -m pip install PySide6-Essentials")
+    if not sys.stderr.isatty():  # opened from a menu, where nobody would read this
+        with contextlib.suppress(OSError):
+            subprocess.run(["notify-send", "-a", "devpit", "devpit", words], check=False)
+    sys.exit(words)
+
+import host  # noqa: E402
+
+PAGES = ("repos", "models", "chats", "machine", "disk", "settings")
+
+
+def main():
+    words = [w for w in sys.argv[1:] if not w.startswith("-")]
+    if "-h" in sys.argv or "--help" in sys.argv:
+        print(__doc__.strip())
+        return 0
+    page = words[0] if words else ""
+    if page and page not in PAGES:
+        sys.exit(f"devpit-window: no page called {page!r} ({', '.join(PAGES)})")
+
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    app = QGuiApplication(sys.argv[:1])
+    app.setApplicationName("devpit")
+    app.setApplicationDisplayName("")
+    app.setDesktopFileName("devpit")
+    app.setWindowIcon(QIcon(str(HERE / "assets/devpit.svg")))
+
+    # one window: a second start hands its page to the first and ends
+    name = os.environ.get("DEVPIT_WINDOW_NAME", f"devpit-window-{os.getuid()}")
+    if os.environ.get("WAYLAND_DISPLAY"):
+        name += "-" + Path(os.environ["WAYLAND_DISPLAY"]).name
+    other = QLocalSocket()
+    other.connectToServer(name)
+    if other.waitForConnected(300):
+        other.write((page or "raise").encode())
+        other.waitForBytesWritten(1000)
+        other.disconnectFromServer()
+        return 0
+    server = QLocalServer()
+    QLocalServer.removeServer(name)  # left behind by a window that was killed
+    server.listen(name)
+
+    QQuickStyle.setStyle("Basic")
+    shell = host.register()
+
+    def asked():
+        caller = server.nextPendingConnection()
+
+        def heard():
+            said = bytes(caller.readAll()).decode(errors="replace")
+            if said in PAGES:
+                shell.pageRequested.emit(said)
+            shell.raised.emit()
+        caller.readyRead.connect(heard)
+    server.newConnection.connect(asked)
+
+    engine = QQmlApplicationEngine()
+    engine.load(QUrl.fromLocalFile(str(HERE / "qml/Main.qml")))
+    if not engine.rootObjects():
+        return 1
+    if page:
+        QTimer.singleShot(0, lambda: shell.pageRequested.emit(page))
+    code = app.exec()
+    del engine  # before the objects it shows are gone
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

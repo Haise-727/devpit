@@ -1,0 +1,21 @@
+singleton Appearance 1.0 Appearance.qml
+singleton Config 1.0 Config.qml
+singleton Translation 1.0 Translation.qml
+singleton Icons 1.0 Icons.qml
+StyledText 1.0 StyledText.qml
+MaterialSymbol 1.0 MaterialSymbol.qml
+MaskShape 1.0 MaskShape.qml
+RoundMask 1.0 RoundMask.qml
+RippleButton 1.0 RippleButton.qml
+RippleButtonWithIcon 1.0 RippleButtonWithIcon.qml
+RoundButton 1.0 RoundButton.qml
+HoldButton 1.0 HoldButton.qml
+StyledComboBox 1.0 StyledComboBox.qml
+StyledSwitch 1.0 StyledSwitch.qml
+StyledToolTip 1.0 StyledToolTip.qml
+StyledFlickable 1.0 StyledFlickable.qml
+StyledProgressBar 1.0 StyledProgressBar.qml
+StyledIndeterminateProgressBar 1.0 StyledIndeterminateProgressBar.qml
+MaterialTextField 1.0 MaterialTextField.qml
+ToolbarTextField 1.0 ToolbarTextField.qml
+ConfigSelectionArray 1.0 ConfigSelectionArray.qml

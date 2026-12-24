@@ -1,0 +1,6 @@
+icons.ttf and icons-filled.ttf are cut from Material Symbols Rounded,
+Copyright Google, licensed under the Apache License, Version 2.0:
+https://www.apache.org/licenses/LICENSE-2.0
+https://github.com/google/material-design-icons
+The changes: the variable axes are fixed, only the icons the window uses are
+kept, and the fonts are renamed.

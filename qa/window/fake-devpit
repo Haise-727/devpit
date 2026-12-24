@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""devpit for window tests: repos, notes and sizes are real, everything that would
+start, stop or delete something on this computer is made up. Each call is logged."""
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+REAL = Path(__file__).resolve().parents[2] / "bin" / "devpit"
+words = sys.argv[1:]
+with open(Path(os.environ["HOME"]) / "calls.log", "a") as log:
+    log.write(" ".join(words) + "\n")
+command = words[0] if words else ""
+verb = words[1] if len(words) > 1 else ""
+
+
+def say(data):
+    print(json.dumps(data))
+    sys.exit()
+
+
+MODELS = [{"name": "demo-coder-30b", "gb": 18.2, "mmproj": None, "path": ""},
+          {"name": "demo-coder-vision-35b", "gb": 30.9, "mmproj": "yes", "path": ""}]
+if command == "overview":
+    out = subprocess.run([str(REAL), *words], capture_output=True, text=True)
+    data = json.loads(out.stdout)
+    for row in data["rows"]:
+        if row["label"] == "lantern":
+            row.update(state="open", ram_mb=1480, windows=3)
+        if row["label"] == "tidepool":
+            row.update(state="session", ram_mb=310)
+    say(data)
+if command == "server":
+    say({"running": True, "at_login": False, "url": "http://127.0.0.1:9931", "loaded": ["demo-coder-30b"],
+         "memory_gb": 19.4, "ram_free_gb": 4.2, "ram_total_gb": 23.2,
+         "gpu": {"used_mib": 7012, "total_mib": 8188, "temp_c": 68}})
+if command == "model":
+    if verb == "list":
+        say({"models": MODELS, "store": "/data/models", "budget_gb": 18.6, "default": "demo-coder-30b"})
+    if verb == "add":
+        for step in range(0, 101, 5):
+            print(f"progress {step} demo", flush=True)
+            time.sleep(0.3)
+        say({"name": "demo"})
+    say({"removed": words[2]})
+if command == "speed":
+    say({"speed": words[1] if not verb.startswith("-") else "balanced"})
+if command == "chat":
+    say({"folder": "/x", "chats": [{"id": "ses_1", "title": "Why does the dimmer flicker?", "updated": 1798000000000},
+                                   {"id": "ses_2", "title": "Write tests for the calendar", "updated": 1797000000000}]})
+if command == "agent":
+    say({"running": [{"command": "claude", "cwd": "/home/demo/Coding/lantern", "pid": 1, "state": "working"}]})
+if command == "monitor":
+    say({"docker": {"available": True, "running": 1, "stopped": 1, "images": [], "volumes": [],
+                    "containers": [{"id": "1", "name": "orchard-db", "image": "postgres:17", "state": "running",
+                                    "status": "Up 3 hours", "ports": "5432->5432", "reclaimable": False},
+                                   {"id": "2", "name": "old-cache", "image": "redis:7", "state": "exited",
+                                    "status": "Exited 9 days ago", "ports": "", "reclaimable": True}],
+                    "usage": {"images": {"size": "4.1 GB", "reclaimable": "1.2 GB"},
+                              "build_cache": {"size": "900 MB", "reclaimable": "900 MB"}}},
+         "venvs": [{"path": "/home/demo/Coding/weather-station/.venv", "python": "3.14", "mb": 412,
+                    "stale_days": 120, "stale": True, "orphaned": False}],
+         "ports": [{"port": 3000, "addr": "127.0.0.1", "proc": "node", "pid": 4242, "loopback": True, "noise": False},
+                   {"port": 8000, "addr": "0.0.0.0", "proc": "python", "pid": 4243, "loopback": False, "noise": False}],
+         "units_failed": [{"unit": "backup.service", "description": "Nightly backup"}], "errors": []})
+if command == "do":
+    say({"ok": True})
+if command == "open":
+    say({"repo": verb, "started": [], "already_open": False})
+if command == "close":
+    if "--force" not in words and "--forget" not in words and verb.startswith("lantern"):
+        say({"repo": "lantern", "closed": False, "left": ["code: work.txt, not saved"]})
+    say({"repo": verb, "closed": True, "left": []})
+os.execv(str(REAL), [str(REAL), *words])
